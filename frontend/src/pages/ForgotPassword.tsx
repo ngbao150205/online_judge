@@ -46,7 +46,7 @@ export const ForgotPassword: React.FC = () => {
         <div className="flex items-center justify-between">
           <Link
             to="/login"
-            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-slate-600 dark:hover:text-slate-400 transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>{t('Đăng nhập', 'Log in')}</span>
@@ -64,7 +64,7 @@ export const ForgotPassword: React.FC = () => {
         {!isSent ? (
           <>
             <div className="text-center space-y-2">
-              <div className="w-12 h-12 bg-blue-50 dark:bg-blue-950/80 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-900/50 rounded-2xl flex items-center justify-center mx-auto">
+              <div className="w-12 h-12 bg-slate-50 dark:bg-slate-950/80 text-slate-600 dark:text-slate-400 border border-slate-100 dark:border-slate-900/50 rounded-2xl flex items-center justify-center mx-auto">
                 <KeyRound className="w-6 h-6" />
               </div>
               <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
@@ -100,7 +100,7 @@ export const ForgotPassword: React.FC = () => {
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="student@example.com"
-                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl pl-9 pr-3 py-2.5 font-medium outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all text-xs"
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl pl-9 pr-3 py-2.5 font-medium outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-500 transition-all text-xs"
                   />
                 </div>
               </div>
@@ -108,7 +108,7 @@ export const ForgotPassword: React.FC = () => {
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-2xs hover:shadow-xs transition-all flex items-center justify-center space-x-2 cursor-pointer disabled:opacity-50 mt-2"
+                className="w-full py-2.5 px-4 bg-slate-600 hover:bg-slate-700 text-white font-bold text-xs rounded-xl shadow-2xs hover:shadow-xs transition-all flex items-center justify-center space-x-2 cursor-pointer disabled:opacity-50 mt-2"
               >
                 {loading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -135,7 +135,7 @@ export const ForgotPassword: React.FC = () => {
 
             <button
               onClick={() => navigate('/reset-password', { state: { email } })}
-              className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-2xs hover:shadow-xs transition-all cursor-pointer mt-2"
+              className="w-full py-2.5 px-4 bg-slate-600 hover:bg-slate-700 text-white font-bold text-xs rounded-xl shadow-2xs hover:shadow-xs transition-all cursor-pointer mt-2"
             >
               {t('Nhập mã 6 số & Đặt lại mật khẩu', 'Enter 6-digit code & Reset password')}
             </button>
@@ -147,7 +147,7 @@ export const ForgotPassword: React.FC = () => {
           {t('Chưa nhận được mã?', "Didn't receive the code?")}{' '}
           <button
             onClick={() => setIsSent(false)}
-            className="text-blue-600 dark:text-blue-400 font-bold hover:underline ml-1 cursor-pointer bg-transparent border-0 p-0"
+            className="text-slate-600 dark:text-slate-400 font-bold hover:underline ml-1 cursor-pointer bg-transparent border-0 p-0"
           >
             {t('Thử lại', 'Try again')}
           </button>

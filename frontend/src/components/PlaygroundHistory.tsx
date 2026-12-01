@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight, Eye, RefreshCw, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, RefreshCw, X } from 'lucide-react';
 import { API_BASE_URL } from '../config/api';
 import { useLanguage } from '../context/LanguageContext';
 import { apiFetch } from '../services/api';
@@ -21,7 +21,6 @@ type PlaygroundRun = {
   compileTime?: number | null;
 };
 
-const pageSize = 10;
 const pendingStatuses = new Set(['PENDING', 'RUNNING', 'IN_PROGRESS']);
 
 function isPending(status: string) {
@@ -43,9 +42,9 @@ function statusLabel(status: string, t: (vi: string, en: string) => string) {
 }
 
 function statusClass(status: string) {
-  if (status === 'RUN_SUCCESS') return 'text-emerald-700 bg-emerald-50 dark:text-emerald-300 dark:bg-emerald-950/50';
-  if (isPending(status)) return 'text-amber-700 bg-amber-50 dark:text-amber-300 dark:bg-amber-950/50';
-  return 'text-rose-700 bg-rose-50 dark:text-rose-300 dark:bg-rose-950/50';
+  if (status === 'RUN_SUCCESS') return 'border-emerald-500/30 bg-emerald-500/15 text-emerald-800 dark:border-emerald-400/40 dark:bg-emerald-400/15 dark:text-emerald-200';
+  if (isPending(status)) return 'border-amber-500/35 bg-amber-500/15 text-amber-900 dark:border-amber-400/40 dark:bg-amber-400/15 dark:text-amber-200';
+  return 'border-rose-500/30 bg-rose-500/10 text-rose-800 dark:border-rose-400/40 dark:bg-rose-400/10 dark:text-rose-200';
 }
 
 export default function PlaygroundHistory() {
@@ -54,6 +53,8 @@ export default function PlaygroundHistory() {
   const [detail, setDetail] = useState<PlaygroundRun | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [page, setPage] = useState(1);
+  const [itemsPerPage, setItemsPerPage] = useState(10);
+  const [totalItems, setTotalItems] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [refreshKey, setRefreshKey] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -76,13 +77,14 @@ export default function PlaygroundHistory() {
       if (firstLoad) setLoading(true);
       try {
         const [history, selected] = await Promise.all([
-          request<{ data: PlaygroundRun[]; pagination: { totalPages: number } }>(`/submissions/playground-history?page=${page}`),
+          request<{ data: PlaygroundRun[]; pagination: { total: number; totalPages: number } }>(`/submissions/playground-history?page=${page}&limit=${itemsPerPage}`),
           selectedId
             ? request<{ data: PlaygroundRun }>(`/submissions/playground-history/${encodeURIComponent(selectedId)}`)
             : Promise.resolve(null),
         ]);
         if (stopped) return;
         setItems(history.data);
+        setTotalItems(history.pagination.total);
         setTotalPages(history.pagination.totalPages);
         setDetail(selected?.data ?? null);
         setError('');
@@ -102,51 +104,75 @@ export default function PlaygroundHistory() {
       controller.abort();
       if (timer) clearTimeout(timer);
     };
-  }, [page, selectedId, refreshKey]);
+  }, [page, itemsPerPage, selectedId, refreshKey]);
 
   return (
-    <section className="space-y-5 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+    <section className="space-y-5 rounded-xl border border-[#165B72]/20 bg-white p-4 shadow-2xs transition-colors dark:border-[#3A6676]/40 dark:bg-[#101A2A] sm:p-6">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">{t('Lịch sử Playground', 'Playground history')}</h2>
-          <p className="mt-1 text-sm text-slate-500">{t('Các lần chạy với stdin riêng được lưu trong tài khoản của bạn.', 'Runs with custom stdin are saved to your account.')}</p>
+          <h2 className="text-lg font-extrabold text-slate-900 dark:text-[#F1F5F9]">{t('Lịch sử Playground', 'Playground history')}</h2>
+          <p className="mt-1 text-sm text-slate-500 dark:text-[#A8B5C5]">{t('Các lần chạy với stdin riêng được lưu trong tài khoản của bạn.', 'Runs with custom stdin are saved to your account.')}</p>
         </div>
-        <button type="button" disabled={loading} onClick={() => setRefreshKey(value => value + 1)} className="flex items-center gap-2 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold hover:bg-slate-200 disabled:opacity-50 dark:bg-slate-800 dark:hover:bg-slate-700">
+        <button type="button" disabled={loading} onClick={() => setRefreshKey(value => value + 1)} className="flex items-center gap-2 rounded-full border border-[#165B72]/20 bg-[#165B72]/5 px-4 py-2 text-xs font-bold text-[#165B72] transition-colors hover:bg-[#165B72]/10 disabled:opacity-50 dark:border-[#3A6676]/40 dark:bg-[#165B72]/12 dark:text-[#D6E8EE] dark:hover:bg-[#165B72]/20">
           <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />{t('Làm mới', 'Refresh')}
         </button>
       </div>
 
-      {error && <p role="alert" className="text-sm text-rose-600">{error}</p>}
-      {loading && <p className="text-sm text-slate-500">{t('Đang tải lịch sử...', 'Loading history...')}</p>}
-      {!loading && !error && items.length === 0 && <p className="text-sm text-slate-500">{t('Chưa có lượt chạy Playground nào.', 'No Playground runs yet.')}</p>}
+      {error && <p role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-800 dark:border-rose-400/40 dark:text-rose-200">{error}</p>}
+      {loading && <p className="text-sm text-slate-500 dark:text-[#A8B5C5]">{t('Đang tải lịch sử...', 'Loading history...')}</p>}
+      {!loading && !error && items.length === 0 && <p className="rounded-xl border border-[#165B72]/15 bg-[#F5F9FA] px-4 py-8 text-center text-sm text-slate-500 dark:border-[#3A6676]/30 dark:bg-[#080E19] dark:text-[#A8B5C5]">{t('Chưa có lượt chạy Playground nào.', 'No Playground runs yet.')}</p>}
 
       {items.length > 0 && <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-sm">
-          <thead><tr className="text-left text-xs uppercase text-slate-500">
-            {[t('Ngữ cảnh', 'Context'), t('Ngôn ngữ', 'Language'), t('Trạng thái', 'Status'), t('Thời gian', 'Runtime'), t('Thời điểm', 'Created'), ''].map((heading, index) => <th key={index} className="border-b border-slate-200 px-3 py-3 dark:border-slate-700">{heading}</th>)}
+        <table className="w-full min-w-[700px] border-collapse text-left text-xs">
+          <thead><tr className="bg-gradient-to-br from-[#D9F2EA] to-[#DDF0F6] text-[11px] font-bold uppercase text-slate-950 dark:from-[#102B2E] dark:to-[#122536] dark:text-[#F1F5F9]">
+            {[t('Ngữ cảnh', 'Context'), t('Ngôn ngữ', 'Language'), t('Trạng thái', 'Status'), t('Thời gian', 'Runtime'), t('Thời điểm', 'Created')].map((heading, index) => <th key={index} className="border-b border-[#165B72]/20 px-3 py-3 dark:border-[#3A6676]/40">{heading}</th>)}
           </tr></thead>
-          <tbody>{items.map(run => <tr key={run.id} className="text-slate-700 dark:text-slate-200">
-            <td className="border-b border-slate-100 px-3 py-3 dark:border-slate-800">{run.problemTitle || t('Trình chạy độc lập', 'Standalone playground')}</td>
-            <td className="border-b border-slate-100 px-3 py-3 dark:border-slate-800">{run.language}</td>
-            <td className="border-b border-slate-100 px-3 py-3 dark:border-slate-800"><span className={`rounded-full px-2 py-1 text-xs font-bold ${statusClass(run.status)}`}>{statusLabel(run.status, t)}</span></td>
-            <td className="border-b border-slate-100 px-3 py-3 dark:border-slate-800">{run.executionTime == null ? '—' : `${run.executionTime} ms`}</td>
-            <td className="border-b border-slate-100 px-3 py-3 dark:border-slate-800">{new Date(run.createdAt).toLocaleString()}</td>
-            <td className="border-b border-slate-100 px-3 py-3 dark:border-slate-800"><button type="button" onClick={() => setSelectedId(run.id)} className="flex items-center gap-1 rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-700 dark:bg-blue-950/50 dark:text-blue-300"><Eye className="h-3.5 w-3.5" />{t('Chi tiết', 'Details')}</button></td>
+          <tbody className="divide-y divide-[#165B72]/10 font-medium text-slate-700 dark:divide-[#3A6676]/25 dark:text-[#D6E0E8]">{items.map(run => <tr
+            key={run.id}
+            role="button"
+            tabIndex={0}
+            aria-label={t(`Xem chi tiết lượt chạy ${run.problemTitle || ''}`, `View run details for ${run.problemTitle || 'playground'}`)}
+            onClick={() => setSelectedId(run.id)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                setSelectedId(run.id);
+              }
+            }}
+            className="cursor-pointer transition-colors hover:bg-[#165B72]/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#165B72] dark:hover:bg-[#165B72]/12 dark:focus-visible:ring-[#65B6C6]"
+          >
+            <td className="px-3 py-3.5 font-bold text-slate-900 dark:text-[#F1F5F9]">{run.problemTitle || t('Trình chạy độc lập', 'Standalone playground')}</td>
+            <td className="px-3 py-3.5">{run.language}</td>
+            <td className="px-3 py-3.5"><span className={`inline-flex rounded-full border px-2.5 py-1 text-[11px] font-bold ${statusClass(run.status)}`}>{statusLabel(run.status, t)}</span></td>
+            <td className="px-3 py-3.5">{run.executionTime == null ? '—' : `${run.executionTime} ms`}</td>
+            <td className="whitespace-nowrap px-3 py-3.5 text-slate-500 dark:text-[#A8B5C5]">{new Date(run.createdAt).toLocaleString()}</td>
           </tr>)}</tbody>
         </table>
       </div>}
 
-      <div className="flex items-center gap-3 text-sm">
-        <button type="button" aria-label={t('Trang trước', 'Previous page')} disabled={page <= 1 || loading} onClick={() => setPage(value => value - 1)} className="rounded-lg border border-slate-200 p-2 disabled:opacity-40 dark:border-slate-700"><ChevronLeft className="h-4 w-4" /></button>
-        <span>{t('Trang', 'Page')} {page}/{totalPages}</span>
-        <button type="button" aria-label={t('Trang sau', 'Next page')} disabled={page >= totalPages || loading} onClick={() => setPage(value => value + 1)} className="rounded-lg border border-slate-200 p-2 disabled:opacity-40 dark:border-slate-700"><ChevronRight className="h-4 w-4" /></button>
-      </div>
+      {totalItems > 0 && <nav aria-label={t('Phân trang lịch sử', 'History pagination')} className="flex flex-col items-center justify-between gap-3 rounded-xl border-t border-[#165B72]/20 bg-gradient-to-br from-[#D9F2EA] to-[#DDF0F6] px-4 py-3 text-xs text-slate-600 dark:border-[#3A6676]/40 dark:from-[#102B2E] dark:to-[#122536] dark:text-[#A8B5C5] sm:flex-row">
+        <div className="flex items-center gap-2">
+          <span>{t('Hiển thị', 'Show')}</span>
+          <select value={itemsPerPage} onChange={(event) => { setItemsPerPage(Number(event.target.value)); setPage(1); }} className="rounded-full border border-[#165B72]/20 bg-white px-3 py-1 font-semibold text-slate-700 outline-none focus:ring-2 focus:ring-[#165B72]/30 dark:border-[#3A6676]/40 dark:bg-[#101A2A] dark:text-[#F1F5F9] dark:focus:ring-[#65B6C6]/35">
+            {[5, 10, 20, 50].map((size) => <option key={size} value={size}>{size}</option>)}
+          </select>
+          <span>{t('lượt/trang (Tổng ', 'runs per page (Total ')}<strong className="text-slate-900 dark:text-[#F1F5F9]">{totalItems}</strong>{t(' lượt chạy)', ' runs)')}</span>
+        </div>
+        <div className="flex items-center gap-1">
+          <button type="button" aria-label={t('Trang trước', 'Previous page')} disabled={page <= 1 || loading} onClick={() => setPage(value => Math.max(value - 1, 1))} className="rounded-full border border-[#165B72]/20 bg-white p-2 text-[#165B72] transition-colors hover:bg-[#165B72]/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-[#3A6676]/40 dark:bg-[#101A2A] dark:text-[#D6E8EE] dark:hover:bg-[#165B72]/15"><ChevronLeft className="h-4 w-4" /></button>
+          {Array.from({ length: totalPages }, (_, index) => index + 1).filter(pageNumber => pageNumber === 1 || pageNumber === totalPages || Math.abs(pageNumber - page) <= 1).map((pageNumber, index, pages) => <span key={pageNumber} className="contents">
+            {index > 0 && pageNumber - pages[index - 1] > 1 && <span className="px-1 text-slate-400 dark:text-[#7C8DA3]">...</span>}
+            <button type="button" aria-current={page === pageNumber ? 'page' : undefined} disabled={loading} onClick={() => setPage(pageNumber)} className={`min-w-8 rounded-full border px-2.5 py-1.5 font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${page === pageNumber ? 'border-[#165B72] bg-[#165B72] text-white shadow-2xs dark:border-[#65B6C6]' : 'border-[#165B72]/20 bg-white text-slate-700 hover:bg-[#165B72]/5 dark:border-[#3A6676]/40 dark:bg-[#101A2A] dark:text-[#F1F5F9] dark:hover:bg-[#165B72]/15'}`}>{pageNumber}</button>
+          </span>)}
+          <button type="button" aria-label={t('Trang sau', 'Next page')} disabled={page >= totalPages || loading} onClick={() => setPage(value => Math.min(value + 1, totalPages))} className="rounded-full border border-[#165B72]/20 bg-white p-2 text-[#165B72] transition-colors hover:bg-[#165B72]/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-[#3A6676]/40 dark:bg-[#101A2A] dark:text-[#D6E8EE] dark:hover:bg-[#165B72]/15"><ChevronRight className="h-4 w-4" /></button>
+        </div>
+      </nav>}
 
       {detail && <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
-        <div className="max-h-[90vh] w-full max-w-4xl space-y-5 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+        <div className="max-h-[90vh] w-full max-w-4xl space-y-5 overflow-y-auto rounded-2xl border border-[#165B72]/20 bg-white p-5 shadow-xl dark:border-[#3A6676]/40 dark:bg-[#101A2A]">
           <div className="flex items-center justify-between gap-4">
-            <div><h3 className="font-bold text-slate-900 dark:text-white">{detail.problemTitle || t('Lượt chạy Playground', 'Playground run')}</h3><p className="text-xs text-slate-500">{new Date(detail.createdAt).toLocaleString()}</p></div>
-            <button type="button" aria-label={t('Đóng', 'Close')} onClick={() => { setSelectedId(null); setDetail(null); }} className="rounded-lg p-2 hover:bg-slate-100 dark:hover:bg-slate-800"><X className="h-5 w-5" /></button>
+            <div><h3 className="font-bold text-slate-900 dark:text-[#F1F5F9]">{detail.problemTitle || t('Lượt chạy Playground', 'Playground run')}</h3><p className="text-xs text-slate-500 dark:text-[#A8B5C5]">{new Date(detail.createdAt).toLocaleString()}</p></div>
+            <button type="button" aria-label={t('Đóng', 'Close')} onClick={() => { setSelectedId(null); setDetail(null); }} className="rounded-full p-2 text-slate-600 hover:bg-[#165B72]/5 dark:text-[#A8B5C5] dark:hover:bg-[#165B72]/15"><X className="h-5 w-5" /></button>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-sm">
             <span className={`rounded-full px-2 py-1 text-xs font-bold ${statusClass(detail.status)}`}>{statusLabel(detail.status, t)}</span>
@@ -157,9 +183,9 @@ export default function PlaygroundHistory() {
             {detail.compileTime != null && <span>{t('Biên dịch', 'Compile')}: {detail.compileTime} ms</span>}
           </div>
           {detail.error && <div><h4 className="mb-2 text-sm font-bold">{t('Lỗi', 'Error')}</h4><pre className="whitespace-pre-wrap rounded-xl bg-rose-50 p-3 text-sm text-rose-800 dark:bg-rose-950/30 dark:text-rose-200">{detail.error}</pre></div>}
-          <div><h4 className="mb-2 text-sm font-bold">{t('Mã nguồn', 'Source code')}</h4><pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-xl bg-slate-950 p-3 text-xs text-slate-100">{detail.sourceCode}</pre></div>
-          <div><h4 className="mb-2 text-sm font-bold">stdin</h4><pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-xl bg-slate-950 p-3 text-xs text-slate-100">{detail.customInput || t('(đầu vào rỗng)', '(empty input)')}</pre></div>
-          <div><h4 className="mb-2 text-sm font-bold">{t('Output', 'Output')}</h4><pre className="max-h-60 overflow-auto whitespace-pre-wrap rounded-xl bg-slate-950 p-3 text-xs text-slate-100">{detail.output || t('(không có output)', '(no output)')}</pre></div>
+          <div><h4 className="mb-2 text-sm font-bold text-slate-900 dark:text-[#F1F5F9]">{t('Mã nguồn', 'Source code')}</h4><pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-xl border border-[#3A6676]/30 bg-[#080E19] p-3 text-xs text-slate-100">{detail.sourceCode}</pre></div>
+          <div><h4 className="mb-2 text-sm font-bold text-slate-900 dark:text-[#F1F5F9]">stdin</h4><pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-xl border border-[#3A6676]/30 bg-[#080E19] p-3 text-xs text-slate-100">{detail.customInput || t('(đầu vào rỗng)', '(empty input)')}</pre></div>
+          <div><h4 className="mb-2 text-sm font-bold text-slate-900 dark:text-[#F1F5F9]">{t('Output', 'Output')}</h4><pre className="max-h-60 overflow-auto whitespace-pre-wrap rounded-xl border border-[#3A6676]/30 bg-[#080E19] p-3 text-xs text-slate-100">{detail.output || t('(không có output)', '(no output)')}</pre></div>
         </div>
       </div>}
     </section>

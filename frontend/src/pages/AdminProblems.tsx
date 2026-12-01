@@ -54,6 +54,8 @@ export const AdminProblems: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [editingProblemId, setEditingProblemId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<boolean>(false);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
+  const [deleting, setDeleting] = useState<boolean>(false);
 
   // Form State
   const [title, setTitle] = useState('');
@@ -297,15 +299,22 @@ export const AdminProblems: React.FC = () => {
     }
   };
 
-  const handleDeleteProblem = async (id: string, problemTitle: string) => {
-    if (!window.confirm(`${t('Bạn có chắc chắn muốn xóa bài tập', 'Are you sure you want to delete the problem')} "${problemTitle}"?`)) return;
+  const handleDeleteProblem = (id: string, problemTitle: string) => {
+    setDeleteTarget({ id, title: problemTitle });
+  };
+
+  const confirmDeleteProblem = async () => {
+    if (!deleteTarget) return;
 
     try {
-      await axios.delete(`${API_BASE}/admin/problems/${id}`);
-      alert(t('Xóa bài tập thành công!', 'Problem deleted successfully!'));
+      setDeleting(true);
+      await axios.delete(`${API_BASE}/admin/problems/${deleteTarget.id}`);
+      setDeleteTarget(null);
       fetchData();
     } catch (error: any) {
       alert(error.response?.data?.message || t('Lỗi khi xóa bài tập', 'Error deleting problem'));
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -348,73 +357,48 @@ export const AdminProblems: React.FC = () => {
   const currentProblems = filteredProblems.slice(startIndex, startIndex + itemsPerPage);
 
   return (
-    <div className="space-y-6 text-slate-800 dark:text-slate-100 transition-colors">
+    <div className="w-full bg-[#F5F9FA] dark:bg-[#0B1220] text-slate-900 dark:text-[#F1F5F9] min-h-screen p-4 sm:p-6 space-y-6 transition-colors duration-200 font-sans">
       {/* HEADER PAGE */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-extrabold tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
-            <BookOpen className="w-5 h-5 text-blue-600 dark:text-blue-400" />
-            <span>{t('Ngân Hàng Bài Tập', 'Problems Bank')} ({problems.length})</span>
+          <h1 className="text-xl font-extrabold tracking-tight text-slate-900 dark:text-[#F1F5F9] flex items-center gap-2">
+            <BookOpen className="w-5 h-5 text-[#165B72] dark:text-[#65B6C6]" />
+            <span>{t('Ngân Hàng Bài Tập', 'Problems Bank')}</span>
           </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+          <p className="text-xs text-slate-500 dark:text-[#A8B5C5] mt-0.5">
             {t('Quản lý, tạo mới, cấu hình giới hạn và bộ testcases cho bài tập', 'Manage, create, configure limits and testcase sets for problems')}
           </p>
         </div>
 
         <div className="flex gap-2">
+          <button
+            onClick={() => setIsCategoryModalOpen(true)}
+            className="flex items-center justify-center gap-2 px-4 py-2 bg-[#219675] hover:bg-[#1A7D60] text-white rounded-full text-xs font-bold shadow-2xs transition-colors cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{t('Thêm Danh Mục', 'Add Category')}</span>
+          </button>
 
-<button
-  onClick={() => setIsCategoryModalOpen(true)}
-  className="
-  flex items-center justify-center gap-2 
-  px-4 py-2 
-  bg-emerald-600 hover:bg-emerald-700 
-  text-white rounded-xl text-xs 
-  font-bold shadow-sm
-  "
->
-  <Plus className="w-4 h-4"/>
-  <span>
-    {t(
-      'Thêm Danh Mục',
-      'Add Category'
-    )}
-  </span>
-</button>
-
-
-<button
-  onClick={handleOpenCreateModal}
-  className="
-  flex items-center justify-center gap-2 
-  px-4 py-2 
-  bg-blue-600 hover:bg-blue-700 
-  text-white rounded-xl text-xs 
-  font-bold shadow-sm
-  "
->
-  <Plus className="w-4 h-4"/>
-  <span>
-    {t(
-      'Tạo Bài Tập Mới',
-      'Create New Problem'
-    )}
-  </span>
-</button>
-
-</div>
+          <button
+            onClick={handleOpenCreateModal}
+            className="flex items-center justify-center gap-2 px-4 py-2 bg-[#165B72] hover:bg-[#15576E] dark:hover:bg-[#1B6D82] text-white rounded-full text-xs font-bold shadow-2xs transition-colors cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{t('Tạo Bài Tập Mới', 'Create New Problem')}</span>
+          </button>
+        </div>
       </div>
 
       {/* THÔNG BÁO LỖI NẾU KHÔNG LOAD ĐƯỢC DỮ LIỆU */}
       {errorMessage && (
-        <div className="p-4 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 rounded-2xl text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-3">
+        <div className="p-4 bg-rose-500/10 dark:bg-rose-400/10 border border-rose-500/35 dark:border-rose-400/40 rounded-xl text-xs text-rose-700 dark:text-rose-200 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
             <span>{errorMessage}</span>
           </div>
           <button
             onClick={fetchData}
-            className="px-3 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold transition-colors cursor-pointer"
+            className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-full font-bold transition-colors cursor-pointer"
           >
             {t('Thử lại', 'Retry')}
           </button>
@@ -422,62 +406,41 @@ export const AdminProblems: React.FC = () => {
       )}
 
       {/* THANH TÌM KIẾM & BỘ LỌC */}
-      <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs flex flex-col sm:flex-row gap-3 transition-colors">
+      <div className="bg-white dark:bg-[#101A2A] p-4 rounded-xl border border-[#165B72]/20 dark:border-[#3A6676]/40 shadow-2xs flex flex-col sm:flex-row gap-3 transition-colors">
         <div className="relative flex-1">
-          <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400 dark:text-slate-500" />
+          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#165B72] dark:text-[#8BB8C6] pointer-events-none" />
           <input
             type="text"
             placeholder={t('Tìm kiếm bài tập theo tên hoặc slug...', 'Search problems by title or slug...')}
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-9 pr-4 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+            className="w-full pl-9 pr-4 py-2 bg-[#F5F9FA] dark:bg-[#0B1220] border border-[#165B72]/20 dark:border-[#3A6676]/40 text-slate-700 dark:text-[#F1F5F9] rounded-full text-xs font-medium outline-none focus:ring-2 focus:ring-[#165B72]/30 dark:focus:ring-[#65B6C6]/35 transition-colors"
           />
         </div>
 
         <div className="relative flex items-center">
-  <Layers className="w-3.5 h-3.5 absolute left-3 text-slate-400 dark:text-slate-500 pointer-events-none" />
-
-  <select
-    value={filterCategory}
-    onChange={(e) => setFilterCategory(e.target.value)}
-    className="
-      pl-8 pr-4 py-2 
-      bg-slate-50 dark:bg-slate-950 
-      border border-slate-200 dark:border-slate-800 
-      text-slate-700 dark:text-slate-200 
-      rounded-xl text-xs font-semibold 
-      focus:outline-none 
-      focus:ring-2 
-      focus:ring-blue-500/20 
-      focus:border-blue-500 
-      cursor-pointer
-    "
-  >
-
-    <option value="ALL">
-      {t('Tất cả danh mục', 'All Categories')}
-    </option>
-
-
-    {categories.map((cat)=>(
-      <option
-        key={cat.id}
-        value={cat.id}
-      >
-        {cat.name}
-      </option>
-    ))}
-
-  </select>
-</div>
+          <Layers className="w-3.5 h-3.5 absolute left-3 text-[#165B72] dark:text-[#8BB8C6] pointer-events-none" />
+          <select
+            value={filterCategory}
+            onChange={(e) => setFilterCategory(e.target.value)}
+            className="pl-8 pr-4 py-2 bg-[#F5F9FA] dark:bg-[#0B1220] border border-[#165B72]/20 dark:border-[#3A6676]/40 text-slate-700 dark:text-[#F1F5F9] rounded-full text-xs font-medium outline-none focus:ring-2 focus:ring-[#165B72]/30 dark:focus:ring-[#65B6C6]/35 cursor-pointer transition-colors"
+          >
+            <option value="ALL">{t('Tất cả danh mục', 'All Categories')}</option>
+            {categories.map((cat) => (
+              <option key={cat.id} value={cat.id}>
+                {cat.name}
+              </option>
+            ))}
+          </select>
+        </div>
 
         <div className="flex gap-2">
           <div className="relative flex items-center">
-            <Filter className="w-3.5 h-3.5 absolute left-3 text-slate-400 dark:text-slate-500 pointer-events-none" />
+            <Filter className="w-3.5 h-3.5 absolute left-3 text-[#165B72] dark:text-[#8BB8C6] pointer-events-none" />
             <select
               value={filterDifficulty}
               onChange={(e) => setFilterDifficulty(e.target.value)}
-              className="pl-8 pr-4 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 cursor-pointer"
+              className="pl-8 pr-4 py-2 bg-[#F5F9FA] dark:bg-[#0B1220] border border-[#165B72]/20 dark:border-[#3A6676]/40 text-slate-700 dark:text-[#F1F5F9] rounded-full text-xs font-medium outline-none focus:ring-2 focus:ring-[#165B72]/30 dark:focus:ring-[#65B6C6]/35 cursor-pointer transition-colors"
             >
               <option value="ALL">{t('Tất cả độ khó', 'All Difficulties')}</option>
               <option value="EASY">{t('Dễ (Easy)', 'Easy')}</option>
@@ -489,11 +452,11 @@ export const AdminProblems: React.FC = () => {
       </div>
 
       {/* BẢNG DANH SÁCH BÀI TẬP */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs overflow-hidden transition-colors">
+      <div className="bg-white dark:bg-[#101A2A] rounded-xl border border-[#165B72]/20 dark:border-[#3A6676]/40 shadow-2xs overflow-hidden transition-colors">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>
-              <tr className="bg-slate-50 dark:bg-slate-950 text-slate-400 dark:text-slate-500 font-bold uppercase text-[10px] border-b border-slate-200 dark:border-slate-800">
+              <tr className="bg-gradient-to-br from-[#D9F2EA] to-[#DDF0F6] dark:from-[#102B2E] dark:to-[#122536] border-b border-[#165B72]/20 dark:border-[#3A6676]/40 text-slate-950 dark:text-[#F1F5F9] font-bold uppercase text-[11px]">
                 <th className="p-3.5 pl-5">{t('Tên Bài Tập', 'Problem Title')}</th>
                 <th className="p-3.5">{t('Danh Mục', 'Categories')}</th>
                 <th className="p-3.5">{t('Độ Khó', 'Difficulty')}</th>
@@ -503,10 +466,10 @@ export const AdminProblems: React.FC = () => {
                 <th className="p-3.5 pr-5 text-right">{t('Thao Tác', 'Actions')}</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium text-slate-700 dark:text-slate-300">
+            <tbody className="divide-y divide-[#165B72]/10 dark:divide-[#3A6676]/25 font-medium text-slate-700 dark:text-[#D6E0E8]">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="p-8 text-center text-slate-400 dark:text-slate-500">
+                  <td colSpan={7} className="p-8 text-center text-slate-500 dark:text-[#A8B5C5]">
                     {t('Đang tải danh sách bài tập từ hệ thống...', 'Loading problems list...')}
                   </td>
                 </tr>
@@ -516,61 +479,62 @@ export const AdminProblems: React.FC = () => {
                   const subCount = prob._count?.submissions ?? 0;
 
                   return (
-                    <tr key={prob.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
+                    <tr key={prob.id} className="hover:bg-[#165B72]/5 dark:hover:bg-[#165B72]/12 hover:shadow-[inset_3px_0_0_#165B72] dark:hover:shadow-[inset_3px_0_0_#65B6C6] transition-all duration-200">
                       <td className="p-3.5 pl-5">
-                        <p className="font-bold text-slate-900 dark:text-white text-sm">{prob.title}</p>
-                        <p className="text-[11px] text-slate-400 dark:text-slate-500 font-mono">{prob.slug}</p>
+                        <p className="font-bold text-slate-900 dark:text-[#F1F5F9] text-sm">{prob.title}</p>
+                      </td>
+
+                      <td className="py-3.5 px-4 text-left text-slate-500 dark:text-[#A8B5C5] break-words">
+                        {(() => {
+                          if (Array.isArray(prob.categories) && prob.categories.length > 0) {
+                            const names = prob.categories
+                              .map((item: any) => item.category?.name || item.name)
+                              .filter(Boolean);
+                            if (names.length > 0) return names.join(', ');
+                          }
+                          return (
+                            <span className="text-slate-400 dark:text-[#7C8DA3] italic">
+                              {t('Chưa phân loại', 'Uncategorized')}
+                            </span>
+                          );
+                        })()}
                       </td>
 
                       <td className="p-3.5">
-                        <div className="flex flex-wrap gap-1">
-                          {prob.categories && prob.categories.length > 0 ? (
-                            prob.categories.map((c, i) => (
-                              <span key={i} className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 rounded-md text-[10px] font-semibold border border-slate-200/60 dark:border-slate-700/50">
-                                {c.category?.name || 'Category'}
-                              </span>
-                            ))
-                          ) : (
-                            <span className="text-slate-400 dark:text-slate-500 italic">{t('Chưa phân loại', 'Uncategorized')}</span>
-                          )}
-                        </div>
-                      </td>
-
-                      <td className="p-3.5">
-                        <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border inline-block ${
-                          prob.difficulty === 'EASY' ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-900/50' :
-                          prob.difficulty === 'MEDIUM' ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-900/50' : 
-                          'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-900/50'
+                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                          prob.difficulty === 'EASY' ? 'border-emerald-500/30 dark:border-emerald-400/40 bg-emerald-500/15 dark:bg-emerald-400/15 text-emerald-800 dark:text-emerald-200' :
+                          prob.difficulty === 'MEDIUM' ? 'border-amber-500/35 dark:border-amber-400/40 bg-amber-500/15 dark:bg-amber-400/15 text-amber-900 dark:text-amber-200' : 
+                          'bg-[#131E31] dark:bg-[#131E31] text-white dark:text-white border-rose-500/65 dark:border-rose-500/65'
                         }`}>
                           {prob.difficulty}
                         </span>
                       </td>
 
-                      <td className="p-3.5 text-slate-500 dark:text-slate-400 space-y-0.5 text-[11px]">
+                      <td className="p-3.5 text-slate-500 dark:text-[#A8B5C5] space-y-0.5 text-[11px]">
                         <div className="flex items-center gap-1.5">
-                          <Clock className="w-3 h-3 text-slate-400" />
+                          <Clock className="w-3 h-3 text-[#165B72] dark:text-[#65B6C6]" />
                           <span>{prob.timeLimit} ms</span>
                         </div>
                         <div className="flex items-center gap-1.5">
-                          <HardDrive className="w-3 h-3 text-slate-400" />
+                          <HardDrive className="w-3 h-3 text-[#165B72] dark:text-[#65B6C6]" />
                           <span>{prob.memoryLimit} MB</span>
                         </div>
                       </td>
 
-                      <td className="p-3.5 text-slate-600 dark:text-slate-300 font-mono text-[11px]">
+                      <td className="p-3.5 text-slate-500 dark:text-[#A8B5C5] font-mono text-[11px]">
                         <div className="flex gap-3">
-                          <span>TC: <b className="text-slate-900 dark:text-white">{tcCount}</b></span>
-                          <span>Submits: <b className="text-slate-900 dark:text-white">{subCount}</b></span>
+                          <span>TC: <b className="text-slate-900 dark:text-[#F1F5F9]">{tcCount}</b></span>
+                          <span>Submits: <b className="text-slate-900 dark:text-[#F1F5F9]">{subCount}</b></span>
                         </div>
                       </td>
 
                       <td className="p-3.5">
                         {prob.isActive ? (
-                          <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-bold text-[11px]">
+                          <span className="inline-flex items-center gap-1 text-[#219675] dark:text-[#55C39A] font-bold text-[11px]">
                             <CheckCircle2 className="w-3.5 h-3.5" /> {t('Hoạt động', 'Active')}
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 text-slate-400 dark:text-slate-500 font-bold text-[11px]">
+                          <span className="inline-flex items-center gap-1 text-slate-400 dark:text-[#7C8DA3] font-bold text-[11px]">
                             <XCircle className="w-3.5 h-3.5" /> {t('Ẩn', 'Hidden')}
                           </span>
                         )}
@@ -580,14 +544,14 @@ export const AdminProblems: React.FC = () => {
                         <div className="flex items-center justify-end gap-1">
                           <button
                             onClick={() => handleOpenEditModal(prob.id)}
-                            className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/60 rounded-lg transition-colors cursor-pointer"
+                            className="p-1.5 text-slate-500 dark:text-[#A8B5C5] hover:text-[#165B72] dark:hover:text-[#65B6C6] hover:bg-[#165B72]/10 dark:hover:bg-[#165B72]/20 rounded-lg transition-colors cursor-pointer"
                             title={t('Sửa bài tập', 'Edit problem')}
                           >
                             <Edit3 className="w-4 h-4" />
                           </button>
                           <button
                             onClick={() => handleDeleteProblem(prob.id, prob.title)}
-                            className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 rounded-lg transition-colors cursor-pointer"
+                            className="p-1.5 text-slate-500 dark:text-[#A8B5C5] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 dark:hover:bg-rose-400/10 rounded-lg transition-colors cursor-pointer"
                             title={t('Xóa bài tập', 'Delete problem')}
                           >
                             <Trash2 className="w-4 h-4" />
@@ -599,7 +563,7 @@ export const AdminProblems: React.FC = () => {
                 })
               ) : (
                 <tr>
-                  <td colSpan={7} className="p-8 text-center text-slate-400 dark:text-slate-500">
+                  <td colSpan={7} className="p-8 text-center text-slate-500 dark:text-[#A8B5C5]">
                     {t('Chưa có bài tập nào hoặc không khớp bộ lọc.', 'No problems found or matching filter.')}
                   </td>
                 </tr>
@@ -610,7 +574,7 @@ export const AdminProblems: React.FC = () => {
 
         {/* THANH PHÂN TRANG (PAGINATION CONTROLS) */}
         {!loading && filteredProblems.length > 0 && (
-          <div className="px-5 py-3 bg-slate-50 dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-400">
+          <div className="px-5 py-3 bg-gradient-to-br from-[#D9F2EA] to-[#DDF0F6] dark:from-[#102B2E] dark:to-[#122536] border-t border-[#165B72]/20 dark:border-[#3A6676]/40 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600 dark:text-[#A8B5C5]">
             <div className="flex items-center gap-2">
               <span>{t('Hiển thị', 'Show')}</span>
               <select
@@ -619,7 +583,7 @@ export const AdminProblems: React.FC = () => {
                   setItemsPerPage(Number(e.target.value));
                   setCurrentPage(1);
                 }}
-                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 rounded-lg px-2 py-1 text-xs font-semibold outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer"
+                className="bg-white dark:bg-[#101A2A] border border-[#165B72]/20 dark:border-[#3A6676]/40 rounded-full px-3 py-1 text-xs font-semibold text-slate-700 dark:text-[#F1F5F9] outline-none focus:ring-2 focus:ring-[#165B72]/30 dark:focus:ring-[#65B6C6]/35 cursor-pointer"
               >
                 <option value={5}>5</option>
                 <option value={10}>10</option>
@@ -627,7 +591,7 @@ export const AdminProblems: React.FC = () => {
                 <option value={50}>50</option>
               </select>
               <span>
-                {t('bài/trang (Tổng', 'items/page (Total')} <strong className="text-slate-900 dark:text-white">{filteredProblems.length}</strong> {t('bài tập)', 'problems)')}
+                {t('bài/trang (Tổng', 'items/page (Total')} <strong className="text-slate-900 dark:text-[#F1F5F9]">{filteredProblems.length}</strong> {t('bài tập)', 'problems)')}
               </span>
             </div>
 
@@ -635,7 +599,7 @@ export const AdminProblems: React.FC = () => {
               <button
                 onClick={() => setCurrentPage((prev) => Math.max(prev - 1, 1))}
                 disabled={currentPage === 1}
-                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                className="p-2 rounded-full border border-[#165B72]/20 dark:border-[#3A6676]/40 bg-white dark:bg-[#101A2A] text-[#165B72] dark:text-[#D6E8EE] disabled:opacity-40 disabled:cursor-not-allowed hover:bg-[#165B72]/5 dark:hover:bg-[#165B72]/15 transition-colors cursor-pointer"
                 title={t('Trang trước', 'Previous page')}
               >
                 <ChevronLeft className="w-4 h-4" />
@@ -649,13 +613,13 @@ export const AdminProblems: React.FC = () => {
 
                   return (
                     <React.Fragment key={page}>
-                      {showEllipsis && <span className="px-1 text-slate-400 dark:text-slate-600">...</span>}
+                      {showEllipsis && <span className="px-1 text-slate-400 dark:text-[#7C8DA3]">...</span>}
                       <button
                         onClick={() => setCurrentPage(page)}
-                        className={`px-3 py-1 rounded-lg font-bold border transition-colors cursor-pointer ${
+                        className={`min-w-8 px-2.5 py-1.5 rounded-full font-bold border transition-colors cursor-pointer ${
                           currentPage === page
-                            ? 'bg-blue-600 border-blue-600 text-white shadow-2xs'
-                            : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            ? 'bg-[#165B72] dark:bg-[#165B72] border-[#165B72] dark:border-[#65B6C6] text-white shadow-2xs'
+                            : 'bg-white dark:bg-[#101A2A] border-[#165B72]/20 dark:border-[#3A6676]/40 text-slate-700 dark:text-[#F1F5F9] hover:bg-[#165B72]/5 dark:hover:bg-[#165B72]/15'
                         }`}
                       >
                         {page}
@@ -667,7 +631,7 @@ export const AdminProblems: React.FC = () => {
               <button
                 onClick={() => setCurrentPage((prev) => Math.min(prev + 1, totalPages))}
                 disabled={currentPage === totalPages}
-                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                className="p-2 rounded-full border border-[#165B72]/20 dark:border-[#3A6676]/40 bg-white dark:bg-[#101A2A] text-[#165B72] dark:text-[#D6E8EE] disabled:opacity-40 disabled:cursor-not-allowed hover:bg-[#165B72]/5 dark:hover:bg-[#165B72]/15 transition-colors cursor-pointer"
                 title={t('Trang kế tiếp', 'Next page')}
               >
                 <ChevronRight className="w-4 h-4" />
@@ -678,163 +642,64 @@ export const AdminProblems: React.FC = () => {
       </div>
 
       {isCategoryModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0B1220]/70 backdrop-blur-sm">
+          <div className="bg-white dark:bg-[#101A2A] text-slate-900 dark:text-[#F1F5F9] w-full max-w-md rounded-xl shadow-2xl border border-[#165B72]/20 dark:border-[#3A6676]/40 overflow-hidden">
+            <div className="px-6 py-4 bg-gradient-to-br from-[#D9F2EA] to-[#DDF0F6] dark:from-[#102B2E] dark:to-[#122536] border-b border-[#165B72]/20 dark:border-[#3A6676]/40 flex justify-between items-center">
+              <h3 className="font-bold text-sm text-slate-900 dark:text-[#F1F5F9]">
+                {t('Thêm Danh Mục', 'Add Category')}
+              </h3>
+              <button
+                onClick={() => setIsCategoryModalOpen(false)}
+                className="text-slate-500 dark:text-[#A8B5C5] hover:text-[#165B72] dark:hover:text-[#65B6C6] p-1 rounded-lg transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
 
-<div
-className="
-fixed inset-0 z-50 
-flex items-center justify-center 
-bg-slate-900/60 backdrop-blur-sm
-"
->
+            <div className="p-6">
+              <label className="block text-xs font-bold text-slate-800 dark:text-[#F1F5F9] mb-2">
+                {t('Tên danh mục', 'Category Name')}
+              </label>
+              <input
+                value={categoryName}
+                onChange={(e) => setCategoryName(e.target.value)}
+                placeholder={t('Ví dụ: Dynamic Programming', 'E.g., Dynamic Programming')}
+                className="w-full px-3 py-2 rounded-xl border bg-[#F5F9FA] dark:bg-[#0B1220] border-[#165B72]/20 dark:border-[#3A6676]/40 text-slate-900 dark:text-[#F1F5F9] text-sm focus:outline-none focus:ring-2 focus:ring-[#165B72]/30 dark:focus:ring-[#65B6C6]/35"
+              />
 
-
-<div
-className="
-bg-white dark:bg-slate-900
-w-full max-w-md
-rounded-2xl
-shadow-xl
-border
-border-slate-200
-dark:border-slate-800
-p-6
-"
->
-
-
-<div className="flex justify-between items-center mb-5">
-
-<h3 className="
-font-bold
-text-sm
-text-slate-900
-dark:text-white
-">
-{t(
-'Thêm Danh Mục',
-'Add Category'
-)}
-</h3>
-
-
-<button
-onClick={()=>{
- setIsCategoryModalOpen(false)
-}}
->
-<X className="w-5 h-5"/>
-</button>
-
-
-</div>
-
-
-
-<label className="
-block
-text-xs
-font-bold
-mb-2
-">
-{t(
-'Tên danh mục',
-'Category Name'
-)}
-</label>
-
-
-<input
-value={categoryName}
-onChange={(e)=>
- setCategoryName(e.target.value)
-}
-placeholder="
-Ví dụ: Dynamic Programming
-"
-className="
-w-full
-px-3 py-2
-rounded-xl
-border
-bg-slate-50
-dark:bg-slate-950
-border-slate-200
-dark:border-slate-800
-text-sm
-"
-/>
-
-
-
-<div className="
-flex justify-end
-gap-2
-mt-5
-">
-
-
-<button
-onClick={()=>{
-setIsCategoryModalOpen(false)
-}}
-className="
-px-4 py-2
-rounded-xl
-text-xs
-font-bold
-border
-"
->
-{t('Hủy','Cancel')}
-</button>
-
-
-
-<button
-disabled={creatingCategory}
-onClick={handleCreateCategory}
-className="
-px-4 py-2
-rounded-xl
-bg-emerald-600
-text-white
-text-xs
-font-bold
-"
->
-{
-creatingCategory
-?
-t('Đang tạo...','Creating...')
-:
-t('Tạo danh mục','Create')
-}
-</button>
-
-
-</div>
-
-
-</div>
-
-
-</div>
-
-)}
+              <div className="flex justify-end gap-2 mt-5">
+                <button
+                  onClick={() => setIsCategoryModalOpen(false)}
+                  className="px-4 py-2 rounded-full text-xs font-bold border border-[#165B72]/20 dark:border-[#3A6676]/40 bg-white dark:bg-[#101A2A] hover:bg-[#165B72]/5 dark:hover:bg-[#165B72]/15 text-slate-700 dark:text-[#D6E8EE] transition-colors cursor-pointer"
+                >
+                  {t('Hủy', 'Cancel')}
+                </button>
+                <button
+                  disabled={creatingCategory}
+                  onClick={handleCreateCategory}
+                  className="px-4 py-2 rounded-full bg-[#219675] hover:bg-[#1A7D60] text-white text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  {creatingCategory ? t('Đang tạo...', 'Creating...') : t('Tạo danh mục', 'Create')}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MODAL THÊM / SỬA BÀI TẬP */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-xs transition-all">
-          <div className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 w-full max-w-3xl max-h-[90vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden border border-slate-200 dark:border-slate-800">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0B1220]/70 backdrop-blur-sm transition-all">
+          <div className="bg-white dark:bg-[#101A2A] text-slate-900 dark:text-[#F1F5F9] w-full max-w-3xl max-h-[90vh] rounded-xl shadow-2xl flex flex-col overflow-hidden border border-[#165B72]/20 dark:border-[#3A6676]/40">
             
-            <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex justify-between items-center bg-slate-50/50 dark:bg-slate-950/50">
-              <h3 className="font-bold text-slate-900 dark:text-white text-sm flex items-center gap-2">
-                <Code2 className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            <div className="px-6 py-4 border-b border-[#165B72]/20 dark:border-[#3A6676]/40 flex justify-between items-center bg-gradient-to-br from-[#D9F2EA] to-[#DDF0F6] dark:from-[#102B2E] dark:to-[#122536]">
+              <h3 className="font-bold text-slate-900 dark:text-[#F1F5F9] text-sm flex items-center gap-2">
+                <Code2 className="w-4 h-4 text-[#165B72] dark:text-[#65B6C6]" />
                 <span>{editingProblemId ? t('Chỉnh Sửa Bài Tập', 'Edit Problem') : t('Tạo Bài Tập Mới', 'Create New Problem')}</span>
               </h3>
               <button 
                 onClick={() => setIsModalOpen(false)} 
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 rounded-lg transition-colors cursor-pointer"
+                className="text-slate-500 dark:text-[#A8B5C5] hover:text-[#165B72] dark:hover:text-[#65B6C6] p-1 rounded-lg transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -843,7 +708,7 @@ t('Tạo danh mục','Create')
             <form onSubmit={handleSubmit} className="p-6 overflow-y-auto space-y-5 flex-1 text-xs">
               
               <div>
-                <label className="block font-bold text-slate-800 dark:text-slate-200 mb-1">
+                <label className="block font-bold text-slate-800 dark:text-[#F1F5F9] mb-1">
                   {t('Tiêu đề bài tập *', 'Problem Title *')}
                 </label>
                 <input
@@ -852,12 +717,12 @@ t('Tạo danh mục','Create')
                   placeholder={t('Ví dụ: Hai số có tổng bằng Target (Two Sum)', 'E.g., Two Sum')}
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-medium"
+                  className="w-full px-3 py-2 bg-[#F5F9FA] dark:bg-[#0B1220] border border-[#165B72]/20 dark:border-[#3A6676]/40 text-slate-900 dark:text-[#F1F5F9] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#165B72]/30 dark:focus:ring-[#65B6C6]/35 font-medium"
                 />
               </div>
 
               <div>
-                <label className="block font-bold text-slate-800 dark:text-slate-200 mb-1">
+                <label className="block font-bold text-slate-800 dark:text-[#F1F5F9] mb-1">
                   {t('Mô tả chi tiết (Định dạng Markdown) *', 'Detailed Description (Markdown Format) *')}
                 </label>
                 <textarea
@@ -866,19 +731,19 @@ t('Tạo danh mục','Create')
                   placeholder={t('Cho một mảng số nguyên nums và một số nguyên target...', 'Given an array of integers nums and an integer target...')}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-mono text-xs"
+                  className="w-full px-3 py-2 bg-[#F5F9FA] dark:bg-[#0B1220] border border-[#165B72]/20 dark:border-[#3A6676]/40 text-slate-900 dark:text-[#F1F5F9] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#165B72]/30 dark:focus:ring-[#65B6C6]/35 font-mono text-xs"
                 />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
-                  <label className="block font-bold text-slate-800 dark:text-slate-200 mb-1">
+                  <label className="block font-bold text-slate-800 dark:text-[#F1F5F9] mb-1">
                     {t('Độ khó', 'Difficulty')}
                   </label>
                   <select
                     value={difficulty}
                     onChange={(e: any) => setDifficulty(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-semibold cursor-pointer"
+                    className="w-full px-3 py-2 bg-[#F5F9FA] dark:bg-[#0B1220] border border-[#165B72]/20 dark:border-[#3A6676]/40 text-slate-900 dark:text-[#F1F5F9] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#165B72]/30 dark:focus:ring-[#65B6C6]/35 font-semibold cursor-pointer"
                   >
                     <option value="EASY">{t('Dễ (Easy)', 'Easy')}</option>
                     <option value="MEDIUM">{t('Trung bình (Medium)', 'Medium')}</option>
@@ -887,32 +752,32 @@ t('Tạo danh mục','Create')
                 </div>
 
                 <div>
-                  <label className="block font-bold text-slate-800 dark:text-slate-200 mb-1">
+                  <label className="block font-bold text-slate-800 dark:text-[#F1F5F9] mb-1">
                     {t('Giới hạn thời gian (ms)', 'Time Limit (ms)')}
                   </label>
                   <input
                     type="number"
                     value={timeLimit}
                     onChange={(e) => setTimeLimit(Number(e.target.value))}
-                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-mono"
+                    className="w-full px-3 py-2 bg-[#F5F9FA] dark:bg-[#0B1220] border border-[#165B72]/20 dark:border-[#3A6676]/40 text-slate-900 dark:text-[#F1F5F9] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#165B72]/30 dark:focus:ring-[#65B6C6]/35 font-mono"
                   />
                 </div>
 
                 <div>
-                  <label className="block font-bold text-slate-800 dark:text-slate-200 mb-1">
+                  <label className="block font-bold text-slate-800 dark:text-[#F1F5F9] mb-1">
                     {t('Giới hạn bộ nhớ (MB)', 'Memory Limit (MB)')}
                   </label>
                   <input
                     type="number"
                     value={memoryLimit}
                     onChange={(e) => setMemoryLimit(Number(e.target.value))}
-                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-mono"
+                    className="w-full px-3 py-2 bg-[#F5F9FA] dark:bg-[#0B1220] border border-[#165B72]/20 dark:border-[#3A6676]/40 text-slate-900 dark:text-[#F1F5F9] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#165B72]/30 dark:focus:ring-[#65B6C6]/35 font-mono"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block font-bold text-slate-800 dark:text-slate-200 mb-1.5">
+                <label className="block font-bold text-slate-800 dark:text-[#F1F5F9] mb-1.5">
                   {t('Danh mục (Chọn ít nhất 1) *', 'Categories (Select at least 1) *')}
                 </label>
                 <div className="flex flex-wrap gap-2">
@@ -929,10 +794,10 @@ t('Tạo danh mục','Create')
                             setSelectedCategoryIds([...selectedCategoryIds, cat.id]);
                           }
                         }}
-                        className={`px-3 py-1.5 rounded-xl border font-semibold text-xs transition-all cursor-pointer ${
+                        className={`px-3 py-1.5 rounded-full border font-semibold text-xs transition-all cursor-pointer ${
                           isSelected
-                            ? 'bg-blue-600 text-white border-blue-600'
-                            : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            ? 'bg-[#165B72] text-white border-[#165B72] dark:border-[#65B6C6]'
+                            : 'bg-[#F5F9FA] dark:bg-[#0B1220] text-slate-600 dark:text-[#A8B5C5] border-[#165B72]/20 dark:border-[#3A6676]/40 hover:border-[#165B72]/50 dark:hover:border-[#65B6C6]'
                         }`}
                       >
                         {cat.name}
@@ -948,24 +813,24 @@ t('Tạo danh mục','Create')
                   id="isActiveToggle"
                   checked={isActive}
                   onChange={(e) => setIsActive(e.target.checked)}
-                  className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500 border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 cursor-pointer"
+                  className="w-4 h-4 accent-[#165B72] rounded focus:ring-[#165B72] border-[#165B72]/30 dark:border-[#3A6676] bg-[#F5F9FA] dark:bg-[#0B1220] cursor-pointer"
                 />
-                <label htmlFor="isActiveToggle" className="font-bold text-slate-800 dark:text-slate-200 cursor-pointer">
+                <label htmlFor="isActiveToggle" className="font-bold text-slate-800 dark:text-[#F1F5F9] cursor-pointer">
                   {t('Hiển thị bài tập này cho Học sinh/Sinh viên', 'Show this problem to Students')}
                 </label>
               </div>
 
               {/* QUẢN LÝ TẬP TESTCASES */}
-              <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+              <div className="pt-4 border-t border-[#165B72]/20 dark:border-[#3A6676]/40 space-y-3">
                 <div className="flex items-center justify-between">
-                  <label className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-2 text-xs">
-                    <Layers className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                  <label className="font-bold text-slate-800 dark:text-[#F1F5F9] flex items-center gap-2 text-xs">
+                    <Layers className="w-4 h-4 text-[#165B72] dark:text-[#65B6C6]" />
                     <span>{t('Bộ Testcases', 'Testcases Set')} ({testcases.length})</span>
                   </label>
                   <button
                     type="button"
                     onClick={handleAddTestcase}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-blue-600 dark:text-blue-400 rounded-lg font-bold text-xs transition-colors cursor-pointer"
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-[#165B72]/10 dark:bg-[#165B72]/20 hover:bg-[#165B72]/20 dark:hover:bg-[#165B72]/30 text-[#165B72] dark:text-[#65B6C6] border border-[#165B72]/20 dark:border-[#3A6676]/40 rounded-full font-bold text-xs transition-colors cursor-pointer"
                   >
                     <PlusCircle className="w-3.5 h-3.5" />
                     <span>{t('Thêm Testcase', 'Add Testcase')}</span>
@@ -974,18 +839,18 @@ t('Tạo danh mục','Create')
 
                 <div className="space-y-3">
                   {testcases.map((tc, idx) => (
-                    <div key={idx} className="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl space-y-2.5 relative">
+                    <div key={idx} className="p-3 bg-[#F5F9FA] dark:bg-[#0B1220] border border-[#165B72]/20 dark:border-[#3A6676]/40 rounded-xl space-y-2.5 relative">
                       <div className="flex items-center justify-between">
-                        <span className="font-bold text-[11px] text-slate-500 dark:text-slate-400">
+                        <span className="font-bold text-[11px] text-slate-500 dark:text-[#A8B5C5]">
                           {t('Testcase #', 'Testcase #')}{idx + 1}
                         </span>
                         <div className="flex items-center gap-3">
-                          <label className="flex items-center gap-1.5 cursor-pointer text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                          <label className="flex items-center gap-1.5 cursor-pointer text-[11px] font-semibold text-slate-600 dark:text-[#A8B5C5]">
                             <input
                               type="checkbox"
                               checked={tc.isHidden}
                               onChange={(e) => handleTestcaseChange(idx, 'isHidden', e.target.checked)}
-                              className="w-3.5 h-3.5 text-blue-600 rounded focus:ring-blue-500 border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 cursor-pointer"
+                              className="w-3.5 h-3.5 accent-[#165B72] rounded focus:ring-[#165B72] border-[#165B72]/30 dark:border-[#3A6676] bg-white dark:bg-[#101A2A] cursor-pointer"
                             />
                             <span>{t('Test ẩn', 'Hidden Test')}</span>
                           </label>
@@ -1005,7 +870,7 @@ t('Tạo danh mục','Create')
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                          <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1 uppercase">
+                          <label className="block text-[10px] font-bold text-slate-500 dark:text-[#A8B5C5] mb-1 uppercase">
                             {t('Dữ liệu đầu vào (Input)', 'Input Data')}
                           </label>
                           <textarea
@@ -1013,12 +878,12 @@ t('Tạo danh mục','Create')
                             value={tc.inputData}
                             onChange={(e) => handleTestcaseChange(idx, 'inputData', e.target.value)}
                             placeholder={t('Dữ liệu Input mẫu...', 'Sample input data...')}
-                            className="w-full p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-lg font-mono text-xs focus:outline-none focus:ring-1 focus:ring-blue-500"
+                            className="w-full p-2 bg-white dark:bg-[#101A2A] border border-[#165B72]/20 dark:border-[#3A6676]/40 text-slate-900 dark:text-[#F1F5F9] rounded-lg font-mono text-xs focus:outline-none focus:ring-2 focus:ring-[#165B72]/30 dark:focus:ring-[#65B6C6]/35"
                           />
                         </div>
 
                         <div>
-                          <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1 uppercase">
+                          <label className="block text-[10px] font-bold text-slate-500 dark:text-[#A8B5C5] mb-1 uppercase">
                             {t('Kết quả mong đợi (Output)', 'Expected Output')}
                           </label>
                           <textarea
@@ -1026,7 +891,7 @@ t('Tạo danh mục','Create')
                             value={tc.expectedOutput}
                             onChange={(e) => handleTestcaseChange(idx, 'expectedOutput', e.target.value)}
                             placeholder={t('Kết quả Output mong đợi...', 'Expected output data...')}
-                            className="w-full p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-lg font-mono text-xs focus:outline-none focus:ring-1 focus:ring-blue-500"
+                            className="w-full p-2 bg-white dark:bg-[#101A2A] border border-[#165B72]/20 dark:border-[#3A6676]/40 text-slate-900 dark:text-[#F1F5F9] rounded-lg font-mono text-xs focus:outline-none focus:ring-2 focus:ring-[#165B72]/30 dark:focus:ring-[#65B6C6]/35"
                           />
                         </div>
                       </div>
@@ -1036,11 +901,11 @@ t('Tạo danh mục','Create')
               </div>
 
               {/* FOOTER NÚT THAO TÁC MODAL */}
-              <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-3">
+              <div className="pt-4 border-t border-[#165B72]/20 dark:border-[#3A6676]/40 flex items-center justify-end gap-3">
                 <button
                   type="button"
                   onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs rounded-xl transition-colors cursor-pointer"
+                  className="px-4 py-2 border border-[#165B72]/20 dark:border-[#3A6676]/40 bg-white dark:bg-[#101A2A] hover:bg-[#165B72]/5 dark:hover:bg-[#165B72]/15 text-slate-700 dark:text-[#D6E8EE] font-bold text-xs rounded-full transition-colors cursor-pointer"
                 >
                   {t('Hủy', 'Cancel')}
                 </button>
@@ -1048,7 +913,7 @@ t('Tạo danh mục','Create')
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl transition-colors shadow-2xs disabled:opacity-50 cursor-pointer"
+                  className="px-5 py-2 bg-[#165B72] hover:bg-[#15576E] dark:hover:bg-[#1B6D82] text-white font-bold text-xs rounded-full transition-colors shadow-2xs disabled:opacity-50 cursor-pointer"
                 >
                   {submitting 
                     ? t('Đang lưu...', 'Saving...') 
@@ -1059,6 +924,57 @@ t('Tạo danh mục','Create')
               </div>
 
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL XÁC NHẬN XÓA BÀI TẬP */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0B1220]/70 backdrop-blur-sm">
+          <div className="bg-white dark:bg-[#101A2A] text-slate-900 dark:text-[#F1F5F9] w-full max-w-md rounded-xl shadow-2xl border border-[#165B72]/20 dark:border-[#3A6676]/40 overflow-hidden">
+            <div className="px-6 py-4 bg-rose-500/10 dark:bg-rose-500/15 border-b border-rose-500/20 dark:border-rose-500/30 flex justify-between items-center">
+              <h3 className="font-bold text-sm text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{t('Xác nhận xóa bài tập', 'Confirm Delete Problem')}</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => !deleting && setDeleteTarget(null)}
+                disabled={deleting}
+                className="text-slate-500 dark:text-[#A8B5C5] hover:text-rose-600 dark:hover:text-rose-400 p-1 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-3 text-xs">
+              <p className="text-slate-600 dark:text-[#A8B5C5] leading-relaxed">
+                {t('Bạn có chắc chắn muốn xóa bài tập', 'Are you sure you want to delete the problem')}{' '}
+                <strong className="text-slate-900 dark:text-[#F1F5F9]">"{deleteTarget.title}"</strong>?
+              </p>
+              <p className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
+                {t('Hành động này không thể hoàn tác.', 'This action cannot be undone.')}
+              </p>
+
+              <div className="flex justify-end gap-2 pt-3">
+                <button
+                  type="button"
+                  onClick={() => setDeleteTarget(null)}
+                  disabled={deleting}
+                  className="px-4 py-2 rounded-full text-xs font-bold border border-[#165B72]/20 dark:border-[#3A6676]/40 bg-white dark:bg-[#101A2A] hover:bg-[#165B72]/5 dark:hover:bg-[#165B72]/15 text-slate-700 dark:text-[#D6E8EE] transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {t('Hủy', 'Cancel')}
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmDeleteProblem}
+                  disabled={deleting}
+                  className="px-4 py-2 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors shadow-2xs cursor-pointer disabled:opacity-50"
+                >
+                  {deleting ? t('Đang xóa...', 'Deleting...') : t('Xóa bài tập', 'Delete Problem')}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

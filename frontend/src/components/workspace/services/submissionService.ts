@@ -1,5 +1,6 @@
 import { API_BASE_URL } from '../../../config/api';
 import { apiFetch } from '../../../services/api';
+import { workspaceText } from './localization';
 const API_BASE = API_BASE_URL;
 
 export interface SubmitCodeParams {
@@ -33,7 +34,7 @@ export const submitCode = async ({
   if (!response.ok) {
     throw new Error(
       data?.message ||
-        `Lỗi máy chủ (${response.status})`
+        workspaceText(`Lỗi máy chủ (${response.status})`, `Server error (${response.status})`)
     );
   }
 
@@ -44,7 +45,7 @@ export const submitCode = async ({
 
   if (!submissionId) {
     throw new Error(
-      'Không tìm thấy submissionId.'
+      workspaceText('Không tìm thấy mã bài nộp.', 'Submission ID was not returned.')
     );
   }
 

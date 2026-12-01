@@ -30,7 +30,7 @@ export const RoadmapDetail: React.FC = () => {
   if (loading) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400 transition-colors">
-        <Loader2 className="w-8 h-8 text-blue-600 dark:text-blue-400 animate-spin mb-2" />
+        <Loader2 className="w-8 h-8 text-slate-600 dark:text-slate-400 animate-spin mb-2" />
         <span className="text-xs font-medium">{t('Đang tải tiến độ lộ trình...', 'Loading roadmap progress...')}</span>
       </div>
     );
@@ -46,7 +46,7 @@ export const RoadmapDetail: React.FC = () => {
           </p>
           <Link
             to="/"
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-2xs transition-colors"
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-slate-600 hover:bg-slate-700 text-white font-bold text-xs rounded-xl shadow-2xs transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>{t('Quay về Trang chủ', 'Back to Home')}</span>
@@ -65,14 +65,14 @@ export const RoadmapDetail: React.FC = () => {
         <div className="max-w-4xl mx-auto px-6 py-4 flex items-center justify-between">
           <Link
             to="/"
-            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-slate-600 dark:hover:text-slate-400 transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>{t('Quay về Trang chủ', 'Back to Home')}</span>
           </Link>
 
           <span className="font-extrabold text-sm tracking-wider uppercase text-slate-900 dark:text-white flex items-center gap-2">
-            <Map className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            <Map className="w-4 h-4 text-slate-600 dark:text-slate-400" />
             <span>{t('Lộ Trình Học Tập', 'Learning Roadmap')}</span>
           </span>
         </div>
@@ -98,7 +98,7 @@ export const RoadmapDetail: React.FC = () => {
                 <ShieldCheck className="w-4 h-4 text-emerald-500" />
                 {t('Tiến độ hoàn thành', 'Completion Progress')}
               </span>
-              <span className="text-blue-600 dark:text-blue-400">
+              <span className="text-slate-600 dark:text-slate-400">
                 {roadmap.completedCount || 0} / {roadmap.totalProblems || 0} {t('Bài', 'Problems')} ({progressPercent}%)
               </span>
             </div>
@@ -134,7 +134,7 @@ export const RoadmapDetail: React.FC = () => {
                     isSolved 
                       ? 'bg-emerald-500 ring-4 ring-emerald-100 dark:ring-emerald-950/60' 
                       : isUnlocked 
-                      ? 'bg-blue-600 dark:bg-blue-500 ring-4 ring-blue-100 dark:ring-blue-950' 
+                      ? 'bg-slate-600 dark:bg-slate-500 ring-4 ring-slate-100 dark:ring-slate-950' 
                       : 'bg-slate-300 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
                   }`}>
                     {isSolved ? (
@@ -173,7 +173,7 @@ export const RoadmapDetail: React.FC = () => {
                     {isUnlocked || isSolved ? (
                       <Link 
                         to={`/problems/${problem.slug || problem.id}`} 
-                        className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl flex items-center space-x-1.5 transition-all shadow-2xs cursor-pointer"
+                        className="px-4 py-2 bg-slate-600 hover:bg-slate-700 text-white font-bold text-xs rounded-xl flex items-center space-x-1.5 transition-all shadow-2xs cursor-pointer"
                       >
                         <span>{t('Làm bài', 'Solve')}</span>
                         <Play className="w-3.5 h-3.5 fill-current" />

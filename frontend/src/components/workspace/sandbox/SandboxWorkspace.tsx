@@ -5,6 +5,7 @@ import {
 import {
   useNavigate,
 } from 'react-router-dom';
+import { useLanguage } from '../../../context/LanguageContext';
 
 import type {
   WorkspaceTab,
@@ -22,10 +23,14 @@ import {
   WorkspaceLayout,
 } from '../components/WorkspaceLayout';
 
+import { LanguageChangeDialog } from '../components/LanguageChangeDialog';
+import { ExitWorkspaceDialog } from '../components/ExitWorkspaceDialog';
+
 
 
 export const SandboxWorkspace =
   () => {
+    const { t } = useLanguage();
     const navigate =
       useNavigate();
 
@@ -33,6 +38,9 @@ export const SandboxWorkspace =
       language,
       setLanguage,
     ] = useState('cpp');
+
+    const [pendingLanguage, setPendingLanguage] = useState<string | null>(null);
+    const [showExitDialog, setShowExitDialog] = useState(false);
 
     const [code, setCode] =
       useState(''
@@ -66,12 +74,31 @@ export const SandboxWorkspace =
       runCustomCode,
     } = useCodeExecution();
 
-    const handleLanguageChange = (
-      newLanguage: string
-    ) => {
+    const applyLanguageChange = (newLanguage: string) => {
       setLanguage(
         newLanguage
       );
+      setCode('');
+    };
+
+    const handleLanguageChange = (newLanguage: string) => {
+      if (newLanguage === language) return;
+
+      if (code.trim()) {
+        setPendingLanguage(newLanguage);
+        return;
+      }
+
+      applyLanguageChange(newLanguage);
+    };
+
+    const handleBack = () => {
+      if (code.trim()) {
+        setShowExitDialog(true);
+        return;
+      }
+
+      navigate('/problems');
     };
 
     const handleRun = async () => {
@@ -110,7 +137,7 @@ export const SandboxWorkspace =
               language,
               errorMessage:
                 runResult?.stdout ||
-                'Không có thông tin lỗi execution',
+                t('Không có thông tin lỗi thực thi', 'No execution error details'),
             });
 
           setAiSuggestion(
@@ -125,7 +152,7 @@ export const SandboxWorkspace =
           setAiSuggestion(
             error instanceof Error
               ? error.message
-              : 'Không thể kết nối Trợ Giảng AI.'
+              : t('Không thể kết nối Trợ giảng AI.', 'Could not connect to the AI assistant.')
           );
         } finally {
           setAiLoading(false);
@@ -133,6 +160,7 @@ export const SandboxWorkspace =
       };
 
     return (
+      <>
       <WorkspaceLayout
         isSandbox={true}
         title=""
@@ -162,10 +190,24 @@ export const SandboxWorkspace =
         onAIDebug={
           handleAIDebug
         }
-        onBack={() =>
-          navigate('/problems')
-        }
+        onBack={handleBack}
       />
+      {pendingLanguage && (
+        <LanguageChangeDialog
+          onCancel={() => setPendingLanguage(null)}
+          onConfirm={() => {
+            applyLanguageChange(pendingLanguage);
+            setPendingLanguage(null);
+          }}
+        />
+      )}
+      {showExitDialog && (
+        <ExitWorkspaceDialog
+          onStay={() => setShowExitDialog(false)}
+          onExit={() => navigate('/problems')}
+        />
+      )}
+      </>
     );
   };
 

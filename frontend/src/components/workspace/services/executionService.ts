@@ -1,5 +1,6 @@
 import { API_BASE_URL } from '../../../config/api';
 import { apiFetch } from '../../../services/api';
+import { workspaceText } from './localization';
 const API_BASE = API_BASE_URL;
 
 export interface RunCodeParams {
@@ -36,7 +37,7 @@ export const runCode = async ({
   if (!response.ok) {
     throw new Error(
       data?.message ||
-        `Lỗi máy chủ (${response.status})`
+        workspaceText(`Lỗi máy chủ (${response.status})`, `Server error (${response.status})`)
     );
   }
 
@@ -46,7 +47,7 @@ export const runCode = async ({
 
   if (!runId) {
     throw new Error(
-      'Không tìm thấy runId.'
+      workspaceText('Không tìm thấy mã chạy.', 'Run ID was not returned.')
     );
   }
 
@@ -84,7 +85,7 @@ export const runProblem = async ({
   if (!response.ok) {
     throw new Error(
       data?.message ||
-        `Lỗi máy chủ (${response.status})`
+        workspaceText(`Lỗi máy chủ (${response.status})`, `Server error (${response.status})`)
     );
   }
 
@@ -94,7 +95,7 @@ export const runProblem = async ({
 
   if (!runId) {
     throw new Error(
-      'Không tìm thấy runId.'
+      workspaceText('Không tìm thấy mã chạy.', 'Run ID was not returned.')
     );
   }
 

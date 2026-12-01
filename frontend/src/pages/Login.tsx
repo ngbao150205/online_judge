@@ -99,9 +99,6 @@ export const Login: React.FC = () => {
           <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
             {t('Đăng Nhập', 'Log In')}
           </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {t('Hệ thống Luyện tập & Chấm bài Tự động', 'Automated Practice & Grading System')}
-          </p>
         </div>
 
         {error && (
@@ -118,13 +115,13 @@ export const Login: React.FC = () => {
               type="checkbox"
               checked={agreeTerms}
               onChange={(event) => setAgreeTerms(event.target.checked)}
-              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-600 focus:ring-slate-500"
             />
             <span>
               {t('Tôi đồng ý với', 'I agree to the')}{' '}
-              <a href="#terms" className="font-semibold text-blue-600 dark:text-blue-400 hover:underline">{t('Điều khoản', 'Terms')}</a>{' '}
+              <a href="#terms" className="font-semibold text-slate-600 dark:text-slate-400 hover:underline">{t('Điều khoản', 'Terms')}</a>{' '}
               {t('và', 'and')}{' '}
-              <a href="#privacy" className="font-semibold text-blue-600 dark:text-blue-400 hover:underline">{t('Bảo mật', 'Privacy Policy')}</a>
+              <a href="#privacy" className="font-semibold text-slate-600 dark:text-slate-400 hover:underline">{t('Bảo mật', 'Privacy Policy')}</a>
             </span>
           </label>
           <div className="flex justify-center w-full">
@@ -162,7 +159,7 @@ export const Login: React.FC = () => {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="email@example.com"
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl pl-9 pr-3 py-2.5 font-medium outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl pl-9 pr-3 py-2.5 font-medium outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-500 transition-all"
               />
             </div>
           </div>
@@ -174,7 +171,7 @@ export const Login: React.FC = () => {
               </label>
               <Link
                 to="/forgot-password"
-                className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 hover:underline"
               >
                 {t('Quên mật khẩu?', 'Forgot password?')}
               </Link>
@@ -187,7 +184,7 @@ export const Login: React.FC = () => {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl pl-9 pr-3 py-2.5 font-medium outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl pl-9 pr-3 py-2.5 font-medium outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-500 transition-all"
               />
             </div>
           </div>
@@ -195,7 +192,7 @@ export const Login: React.FC = () => {
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-2xs hover:shadow-xs transition-all flex items-center justify-center space-x-2 cursor-pointer disabled:opacity-50 mt-2"
+            className="w-full py-2.5 bg-[#165B72] dark:bg-[#165B72] dark:text-white hover:bg-[#15576E] dark:hover:bg-[#1B6D82] text-slate-50 font-bold text-xs sm:text-sm rounded-full shadow-2xs hover:shadow-xs transition-all flex items-center justify-center space-x-2 cursor-pointer disabled:opacity-50 mt-2"
           >
             {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>{t('Đăng nhập', 'Log In')}</span>}
           </button>
@@ -203,7 +200,7 @@ export const Login: React.FC = () => {
 
         <p className="text-center text-xs text-slate-500 dark:text-slate-400 pt-3 border-t border-slate-100 dark:border-slate-800">
           {t('Chưa có tài khoản?', "Don't have an account?")}{' '}
-          <Link to="/register" className="text-blue-600 dark:text-blue-400 font-bold hover:underline ml-1">
+          <Link to="/register" className="text-slate-600 dark:text-slate-400 font-bold hover:underline ml-1">
             {t('Đăng ký ngay', 'Register now')}
           </Link>
         </p>

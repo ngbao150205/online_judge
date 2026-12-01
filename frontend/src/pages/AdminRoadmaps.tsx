@@ -4,7 +4,7 @@ import axios from 'axios';
 import { 
   Plus, Edit3, Trash2, BookOpen, Layers, 
   ArrowUp, ArrowDown, X, Loader2, CheckCircle2, XCircle, Search,
-  ChevronLeft, ChevronRight
+  ChevronLeft, ChevronRight, AlertCircle
 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 
@@ -49,6 +49,8 @@ export const AdminRoadmaps: React.FC = () => {
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   // Form State
   const [title, setTitle] = useState('');
@@ -221,43 +223,51 @@ export const AdminRoadmaps: React.FC = () => {
   };
 
   // Xóa lộ trình
-  const handleDeleteRoadmap = async (id: string) => {
-    if (!window.confirm(t('Bạn có chắc chắn muốn xóa lộ trình này?', 'Are you sure you want to delete this roadmap?'))) return;
+  const handleDeleteRoadmap = (id: string, roadmapTitle: string) => {
+    setDeleteTarget({ id, title: roadmapTitle });
+  };
+
+  const confirmDeleteRoadmap = async () => {
+    if (!deleteTarget) return;
     try {
-      await axios.delete(`${API_BASE}/admin/roadmaps/${id}`);
+      setDeleting(true);
+      await axios.delete(`${API_BASE}/admin/roadmaps/${deleteTarget.id}`);
+      setDeleteTarget(null);
       fetchData();
     } catch (error) {
       console.error('Lỗi khi xóa lộ trình:', error);
       alert(t('Không thể xóa lộ trình', 'Unable to delete roadmap'));
+    } finally {
+      setDeleting(false);
     }
   };
 
   if (loading) {
     return (
-      <div className="min-h-[400px] flex flex-col items-center justify-center text-slate-500 dark:text-slate-400">
-        <Loader2 className="w-8 h-8 text-blue-600 dark:text-blue-400 animate-spin mb-2" />
+      <div className="min-h-[400px] flex flex-col items-center justify-center text-slate-500 dark:text-[#A8B5C5] font-sans">
+        <Loader2 className="w-8 h-8 text-[#165B72] dark:text-[#65B6C6] animate-spin mb-2" />
         <span className="text-xs font-medium">{t('Đang tải dữ liệu lộ trình...', 'Loading roadmap data...')}</span>
       </div>
     );
   }
 
   return (
-    <div className="space-y-6 text-slate-800 dark:text-slate-100 transition-colors">
+    <div className="w-full bg-[#F5F9FA] dark:bg-[#0B1220] text-slate-900 dark:text-[#F1F5F9] min-h-screen p-4 sm:p-6 space-y-6 transition-colors duration-200 font-sans">
       {/* HEADER PAGE */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-extrabold tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
-            <BookOpen className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+          <h1 className="text-xl font-extrabold tracking-tight text-slate-900 dark:text-[#F1F5F9] flex items-center gap-2">
+            <BookOpen className="w-5 h-5 text-[#165B72] dark:text-[#65B6C6]" />
             <span>{t('Quản Lý Lộ Trình Học Tập', 'Roadmap Management')} ({roadmaps.length})</span>
           </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+          <p className="text-xs text-slate-500 dark:text-[#A8B5C5] mt-0.5">
             {t('Tạo và sắp xếp thứ tự bài tập theo từng lộ trình chuẩn hóa cho sinh viên', 'Create and order problems for standardized student learning paths')}
           </p>
         </div>
 
         <button
           onClick={handleOpenCreateModal}
-          className="flex items-center justify-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-2xs hover:shadow-xs transition-all shrink-0 cursor-pointer"
+          className="flex items-center justify-center gap-2 px-4 py-2 bg-[#165B72] hover:bg-[#15576E] dark:hover:bg-[#1B6D82] text-white rounded-full text-xs font-bold shadow-2xs transition-colors shrink-0 cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           <span>{t('Tạo Lộ Trình Mới', 'Create New Roadmap')}</span>
@@ -265,28 +275,28 @@ export const AdminRoadmaps: React.FC = () => {
       </div>
 
       {/* THANH TÌM KIẾM VÀ BỘ LỌC LỘ TRÌNH */}
-      <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 transition-colors">
+      <div className="bg-white dark:bg-[#101A2A] p-4 rounded-xl border border-[#165B72]/20 dark:border-[#3A6676]/40 shadow-2xs flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 transition-colors">
         <div className="relative flex-1 max-w-md">
-          <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-[#165B72] dark:text-[#8BB8C6] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             placeholder={t('Tìm kiếm lộ trình theo tên hoặc mô tả...', 'Search roadmaps by title or description...')}
             value={roadmapSearchQuery}
             onChange={(e) => setRoadmapSearchQuery(e.target.value)}
-            className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 rounded-xl pl-9 pr-8 py-2 text-xs outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+            className="w-full bg-[#F5F9FA] dark:bg-[#0B1220] border border-[#165B72]/20 dark:border-[#3A6676]/40 text-slate-900 dark:text-[#F1F5F9] placeholder-slate-400 dark:placeholder-[#7C8DA3] rounded-full pl-9 pr-8 py-2 text-xs outline-none focus:ring-2 focus:ring-[#165B72]/30 dark:focus:ring-[#65B6C6]/35 transition-colors"
           />
           {roadmapSearchQuery && (
             <button
               onClick={() => setRoadmapSearchQuery('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors cursor-pointer"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#165B72] dark:hover:text-[#65B6C6] transition-colors cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
 
-        <div className="text-xs font-bold text-slate-500 dark:text-slate-400 self-end sm:self-center">
-          {t('Tổng cộng:', 'Total:')} <span className="text-blue-600 dark:text-blue-400">{filteredRoadmaps.length}</span> {t('lộ trình', 'roadmaps')}
+        <div className="text-xs font-bold text-slate-500 dark:text-[#A8B5C5] self-end sm:self-center">
+          {t('Tổng cộng:', 'Total:')} <span className="text-[#165B72] dark:text-[#65B6C6]">{filteredRoadmaps.length}</span> {t('lộ trình', 'roadmaps')}
         </div>
       </div>
 
@@ -297,45 +307,46 @@ export const AdminRoadmaps: React.FC = () => {
             {currentRoadmaps.map((roadmap) => (
               <div
                 key={roadmap.id}
-                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs hover:shadow-md transition-all p-5 flex flex-col justify-between"
+                className="bg-white dark:bg-[#101A2A] rounded-2xl border border-[#165B72]/20 dark:border-[#3A6676]/40 shadow-2xs hover:shadow-md hover:border-[#165B72]/50 dark:hover:border-[#65B6C6] transition-all p-5 flex flex-col justify-between group"
               >
                 <div className="space-y-3">
                   <div className="flex justify-between items-start gap-2">
                     <span
                       className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
                         roadmap.isActive
-                          ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-900/50'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700'
+                          ? 'border-emerald-500/30 dark:border-emerald-400/40 bg-emerald-500/15 dark:bg-emerald-400/15 text-[#219675] dark:text-[#55C39A]'
+                          : 'bg-[#165B72]/10 dark:bg-[#165B72]/20 text-slate-500 dark:text-[#A8B5C5] border-[#165B72]/20 dark:border-[#3A6676]/40'
                       }`}
                     >
                       {roadmap.isActive ? <CheckCircle2 className="w-3 h-3" /> : <XCircle className="w-3 h-3" />}
                       <span>{roadmap.isActive ? t('Đang hiển thị', 'Visible') : t('Đã ẩn', 'Hidden')}</span>
                     </span>
 
-                    <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-950 px-2 py-0.5 rounded border border-slate-100 dark:border-slate-800">
-                      {roadmap.problems?.length || 0} {t('Bài tập', 'Problems')}
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#165B72] dark:text-[#D6E8EE] bg-[#165B72]/5 dark:bg-[#165B72]/12 px-2.5 py-0.5 rounded-full border border-[#165B72]/20 dark:border-[#3A6676]/40">
+                      <Layers className="w-3 h-3 text-[#165B72] dark:text-[#65B6C6]" />
+                      <span>{roadmap.problems?.length || 0} {t('Bài tập', 'Problems')}</span>
                     </span>
                   </div>
 
                   <div>
-                    <h3 className="font-bold text-slate-900 dark:text-white text-base">{roadmap.title}</h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 mt-1">
+                    <h3 className="font-extrabold text-slate-900 dark:text-[#F1F5F9] text-base group-hover:text-[#165B72] dark:group-hover:text-[#65B6C6] transition-colors">{roadmap.title}</h3>
+                    <p className="text-xs text-slate-500 dark:text-[#A8B5C5] line-clamp-2 mt-1 leading-relaxed">
                       {roadmap.description || t('Chưa có mô tả.', 'No description available.')}
                     </p>
                   </div>
                 </div>
 
-                <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-1 mt-4">
+                <div className="pt-4 border-t border-[#165B72]/15 dark:border-[#3A6676]/30 flex items-center justify-end gap-1 mt-4">
                   <button
                     onClick={() => handleOpenEditModal(roadmap)}
-                    className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/60 rounded-lg transition-colors cursor-pointer"
+                    className="p-1.5 text-slate-500 dark:text-[#A8B5C5] hover:text-[#165B72] dark:hover:text-[#65B6C6] hover:bg-[#165B72]/10 dark:hover:bg-[#165B72]/20 rounded-lg transition-colors cursor-pointer"
                     title={t('Chỉnh sửa lộ trình', 'Edit roadmap')}
                   >
                     <Edit3 className="w-4 h-4" />
                   </button>
                   <button
-                    onClick={() => handleDeleteRoadmap(roadmap.id)}
-                    className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 rounded-lg transition-colors cursor-pointer"
+                    onClick={() => handleDeleteRoadmap(roadmap.id, roadmap.title)}
+                    className="p-1.5 text-slate-500 dark:text-[#A8B5C5] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 dark:hover:bg-rose-400/10 rounded-lg transition-colors cursor-pointer"
                     title={t('Xóa lộ trình', 'Delete roadmap')}
                   >
                     <Trash2 className="w-4 h-4" />
@@ -346,7 +357,7 @@ export const AdminRoadmaps: React.FC = () => {
           </div>
 
           {/* BỘ PHÂN TRANG (PAGINATION) */}
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-600 dark:text-slate-400 shadow-2xs transition-colors">
+          <div className="bg-gradient-to-br from-[#D9F2EA] to-[#DDF0F6] dark:from-[#102B2E] dark:to-[#122536] rounded-full border border-[#165B72]/20 dark:border-[#3A6676]/40 p-4 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-600 dark:text-[#A8B5C5] shadow-2xs transition-colors">
             <div className="flex items-center gap-2">
               <span>{t('Hiển thị', 'Show')}</span>
               <select
@@ -355,7 +366,7 @@ export const AdminRoadmaps: React.FC = () => {
                   setItemsPerPage(Number(e.target.value));
                   setCurrentPage(1);
                 }}
-                className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 rounded-lg px-2 py-1 text-xs font-semibold outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer"
+                className="bg-white dark:bg-[#101A2A] border border-[#165B72]/20 dark:border-[#3A6676]/40 text-slate-800 dark:text-[#F1F5F9] rounded-full px-3 py-1 text-xs font-semibold outline-none focus:ring-2 focus:ring-[#165B72]/30 dark:focus:ring-[#65B6C6]/35 cursor-pointer"
               >
                 <option value={6}>6</option>
                 <option value={12}>12</option>
@@ -368,7 +379,7 @@ export const AdminRoadmaps: React.FC = () => {
               <button
                 onClick={() => setCurrentPage((prev) => Math.max(prev - 1, 1))}
                 disabled={currentPage === 1}
-                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                className="p-1.5 rounded-full border border-[#165B72]/20 dark:border-[#3A6676]/40 bg-white dark:bg-[#101A2A] text-[#165B72] dark:text-[#D6E8EE] disabled:opacity-40 disabled:cursor-not-allowed hover:bg-[#165B72]/5 dark:hover:bg-[#165B72]/15 transition-colors cursor-pointer"
                 title={t('Trang trước', 'Previous page')}
               >
                 <ChevronLeft className="w-4 h-4" />
@@ -382,13 +393,13 @@ export const AdminRoadmaps: React.FC = () => {
 
                   return (
                     <React.Fragment key={page}>
-                      {showEllipsis && <span className="px-1 text-slate-400 dark:text-slate-600">...</span>}
+                      {showEllipsis && <span className="px-1 text-slate-400 dark:text-[#7C8DA3]">...</span>}
                       <button
                         onClick={() => setCurrentPage(page)}
-                        className={`px-3 py-1 rounded-lg font-bold border transition-colors cursor-pointer ${
+                        className={`px-3 py-1 rounded-full font-bold border transition-colors cursor-pointer ${
                           currentPage === page
-                            ? 'bg-blue-600 border-blue-600 text-white shadow-2xs'
-                            : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            ? 'bg-[#165B72] dark:bg-[#165B72] border-[#165B72] dark:border-[#65B6C6] text-white shadow-2xs'
+                            : 'bg-white dark:bg-[#101A2A] border-[#165B72]/20 dark:border-[#3A6676]/40 text-slate-700 dark:text-[#F1F5F9] hover:bg-[#165B72]/5 dark:hover:bg-[#165B72]/15'
                         }`}
                       >
                         {page}
@@ -400,7 +411,7 @@ export const AdminRoadmaps: React.FC = () => {
               <button
                 onClick={() => setCurrentPage((prev) => Math.min(prev + 1, totalPages))}
                 disabled={currentPage === totalPages}
-                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                className="p-1.5 rounded-full border border-[#165B72]/20 dark:border-[#3A6676]/40 bg-white dark:bg-[#101A2A] text-[#165B72] dark:text-[#D6E8EE] disabled:opacity-40 disabled:cursor-not-allowed hover:bg-[#165B72]/5 dark:hover:bg-[#165B72]/15 transition-colors cursor-pointer"
                 title={t('Trang kế tiếp', 'Next page')}
               >
                 <ChevronRight className="w-4 h-4" />
@@ -409,27 +420,27 @@ export const AdminRoadmaps: React.FC = () => {
           </div>
         </>
       ) : (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-12 text-center space-y-3 transition-colors">
-          <BookOpen className="w-10 h-10 text-slate-300 dark:text-slate-700 mx-auto" />
-          <h3 className="text-sm font-bold text-slate-700 dark:text-slate-300">{t('Không tìm thấy lộ trình nào', 'No roadmaps found')}</h3>
-          <p className="text-xs text-slate-400 dark:text-slate-500">{t('Thử thay đổi từ khóa tìm kiếm hoặc tạo thêm lộ trình mới.', 'Try changing the search keyword or create a new roadmap.')}</p>
+        <div className="bg-white dark:bg-[#101A2A] rounded-2xl border border-[#165B72]/20 dark:border-[#3A6676]/40 p-12 text-center space-y-3 transition-colors">
+          <BookOpen className="w-10 h-10 text-[#165B72]/35 dark:text-[#65B6C6]/50 mx-auto" />
+          <h3 className="text-sm font-bold text-slate-700 dark:text-[#D6E0E8]">{t('Không tìm thấy lộ trình nào', 'No roadmaps found')}</h3>
+          <p className="text-xs text-slate-400 dark:text-[#7C8DA3]">{t('Thử thay đổi từ khóa tìm kiếm hoặc tạo thêm lộ trình mới.', 'Try changing the search keyword or create a new roadmap.')}</p>
         </div>
       )}
 
       {/* MODAL CREATION / EDITING */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4 transition-all">
-          <div className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 w-full max-w-2xl rounded-2xl shadow-2xl flex flex-col max-h-[90vh] overflow-hidden border border-slate-200 dark:border-slate-800">
+        <div className="fixed inset-0 z-50 bg-[#0B1220]/70 backdrop-blur-sm flex items-center justify-center p-4 transition-all">
+          <div className="bg-white dark:bg-[#101A2A] text-slate-900 dark:text-[#F1F5F9] w-full max-w-2xl rounded-xl shadow-2xl flex flex-col max-h-[90vh] overflow-hidden border border-[#165B72]/20 dark:border-[#3A6676]/40">
             
             {/* Header Modal */}
-            <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex justify-between items-center bg-slate-50/50 dark:bg-slate-950/50">
-              <h3 className="font-bold text-slate-900 dark:text-white text-sm flex items-center gap-2">
-                <Layers className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            <div className="px-6 py-4 border-b border-[#165B72]/20 dark:border-[#3A6676]/40 flex justify-between items-center bg-gradient-to-br from-[#D9F2EA] to-[#DDF0F6] dark:from-[#102B2E] dark:to-[#122536]">
+              <h3 className="font-bold text-slate-900 dark:text-[#F1F5F9] text-sm flex items-center gap-2">
+                <Layers className="w-4 h-4 text-[#165B72] dark:text-[#65B6C6]" />
                 <span>{editingId ? t('Cập Nhật Lộ Trình', 'Update Roadmap') : t('Tạo Lộ Trình Mới', 'Create New Roadmap')}</span>
               </h3>
               <button 
                 onClick={() => setIsModalOpen(false)} 
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 rounded-lg transition-colors cursor-pointer"
+                className="text-slate-500 dark:text-[#A8B5C5] hover:text-[#165B72] dark:hover:text-[#65B6C6] p-1 rounded-lg transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -438,25 +449,25 @@ export const AdminRoadmaps: React.FC = () => {
             {/* Body Form */}
             <form id="roadmapForm" onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto flex-1 text-xs">
               <div>
-                <label className="block font-bold text-slate-800 dark:text-slate-200 mb-1">{t('Tên Lộ Trình *', 'Roadmap Title *')}</label>
+                <label className="block font-bold text-slate-800 dark:text-[#F1F5F9] mb-1">{t('Tên Lộ Trình *', 'Roadmap Title *')}</label>
                 <input
                   type="text"
                   required
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder={t('Ví dụ: Lập trình C++ từ Cơ bản đến Nâng cao', 'E.g., C++ Programming from Basic to Advanced')}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-medium"
+                  className="w-full px-3 py-2 bg-[#F5F9FA] dark:bg-[#0B1220] border border-[#165B72]/20 dark:border-[#3A6676]/40 text-slate-900 dark:text-[#F1F5F9] rounded-xl outline-none focus:ring-2 focus:ring-[#165B72]/30 dark:focus:ring-[#65B6C6]/35 font-medium"
                 />
               </div>
 
               <div>
-                <label className="block font-bold text-slate-800 dark:text-slate-200 mb-1">{t('Mô Tả', 'Description')}</label>
+                <label className="block font-bold text-slate-800 dark:text-[#F1F5F9] mb-1">{t('Mô Tả', 'Description')}</label>
                 <textarea
                   rows={3}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder={t('Mô tả ngắn gọn về định hướng của lộ trình...', 'Short description about roadmap orientation...')}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                  className="w-full px-3 py-2 bg-[#F5F9FA] dark:bg-[#0B1220] border border-[#165B72]/20 dark:border-[#3A6676]/40 text-slate-900 dark:text-[#F1F5F9] rounded-xl outline-none focus:ring-2 focus:ring-[#165B72]/30 dark:focus:ring-[#65B6C6]/35"
                 />
               </div>
 
@@ -466,34 +477,34 @@ export const AdminRoadmaps: React.FC = () => {
                   id="isActiveToggle"
                   checked={isActive}
                   onChange={(e) => setIsActive(e.target.checked)}
-                  className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500 border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 cursor-pointer"
+                  className="w-4 h-4 accent-[#165B72] rounded focus:ring-[#165B72] border-[#165B72]/30 dark:border-[#3A6676] bg-[#F5F9FA] dark:bg-[#0B1220] cursor-pointer"
                 />
-                <label htmlFor="isActiveToggle" className="font-bold text-slate-800 dark:text-slate-200 cursor-pointer">
+                <label htmlFor="isActiveToggle" className="font-bold text-slate-800 dark:text-[#F1F5F9] cursor-pointer">
                   {t('Kích hoạt hiển thị cho sinh viên', 'Activate visibility for students')}
                 </label>
               </div>
 
               {/* THÊM BÀI TẬP VÀO LỘ TRÌNH (KÈM KHU VỰC TÌM KIẾM) */}
-              <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
-                <label className="block font-bold text-slate-800 dark:text-slate-200">{t('Danh Sách Bài Tập Theo Thứ Tự', 'Ordered Problem List')}</label>
+              <div className="pt-4 border-t border-[#165B72]/20 dark:border-[#3A6676]/40 space-y-3">
+                <label className="block font-bold text-slate-800 dark:text-[#F1F5F9]">{t('Danh Sách Bài Tập Theo Thứ Tự', 'Ordered Problem List')}</label>
 
                 {/* KHU VỰC TÌM KIẾM VÀ CHỌN BÀI TẬP */}
-                <div className="space-y-2 bg-slate-50 dark:bg-slate-950 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
+                <div className="space-y-2 bg-[#F5F9FA] dark:bg-[#0B1220] p-3 rounded-xl border border-[#165B72]/20 dark:border-[#3A6676]/40">
                   {/* Thanh tìm kiếm bài tập */}
                   <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 absolute left-3 top-2.5" />
+                    <Search className="w-3.5 h-3.5 text-[#165B72] dark:text-[#8BB8C6] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="text"
                       placeholder={t('Tìm kiếm tên bài tập để thêm nhanh...', 'Search problem title to add quickly...')}
                       value={problemSearchQuery}
                       onChange={(e) => setProblemSearchQuery(e.target.value)}
-                      className="w-full pl-8 pr-8 py-1.5 border border-slate-200 dark:border-slate-800 rounded-lg outline-none text-xs bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                      className="w-full pl-8 pr-8 py-1.5 border border-[#165B72]/20 dark:border-[#3A6676]/40 rounded-full outline-none text-xs bg-white dark:bg-[#101A2A] text-slate-900 dark:text-[#F1F5F9] focus:ring-2 focus:ring-[#165B72]/30 dark:focus:ring-[#65B6C6]/35"
                     />
                     {problemSearchQuery && (
                       <button
                         type="button"
                         onClick={() => setProblemSearchQuery('')}
-                        className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#165B72] dark:hover:text-[#65B6C6] cursor-pointer"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -505,7 +516,7 @@ export const AdminRoadmaps: React.FC = () => {
                     <select
                       value={selectedProblemToAdd}
                       onChange={(e) => setSelectedProblemToAdd(e.target.value)}
-                      className="flex-1 px-3 py-2 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-xs bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 cursor-pointer"
+                      className="flex-1 px-3 py-2 border border-[#165B72]/20 dark:border-[#3A6676]/40 rounded-full outline-none text-xs bg-white dark:bg-[#101A2A] text-slate-800 dark:text-[#F1F5F9] focus:ring-2 focus:ring-[#165B72]/30 dark:focus:ring-[#65B6C6]/35 cursor-pointer"
                     >
                       <option value="">
                         -- {t('Chọn bài tập', 'Select problem')} ({filteredProblems.length} {t('kết quả', 'results')}) --
@@ -526,7 +537,7 @@ export const AdminRoadmaps: React.FC = () => {
                       type="button"
                       onClick={handleAddProblem}
                       disabled={!selectedProblemToAdd}
-                      className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white rounded-xl font-bold transition-colors flex items-center gap-1 shrink-0 cursor-pointer"
+                      className="px-4 py-2 bg-[#165B72] hover:bg-[#15576E] dark:hover:bg-[#1B6D82] disabled:opacity-40 text-white rounded-full font-bold transition-colors flex items-center gap-1 shrink-0 cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span>{t('Thêm', 'Add')}</span>
@@ -540,13 +551,13 @@ export const AdminRoadmaps: React.FC = () => {
                     selectedProblems.map((prob, idx) => (
                       <div
                         key={prob.problemId}
-                        className="flex items-center justify-between p-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl"
+                        className="flex items-center justify-between p-2.5 bg-[#F5F9FA] dark:bg-[#0B1220] border border-[#165B72]/20 dark:border-[#3A6676]/40 rounded-xl"
                       >
                         <div className="flex items-center gap-3">
-                          <span className="w-5 h-5 rounded-full bg-blue-100 dark:bg-blue-950/80 text-blue-700 dark:text-blue-300 text-[10px] font-bold flex items-center justify-center">
+                          <span className="w-5 h-5 rounded-full bg-[#165B72]/10 dark:bg-[#165B72]/20 border border-[#165B72]/20 dark:border-[#3A6676]/40 text-[#165B72] dark:text-[#D6E8EE] text-[10px] font-bold flex items-center justify-center">
                             {idx + 1}
                           </span>
-                          <span className="font-bold text-slate-800 dark:text-slate-200">{prob.title}</span>
+                          <span className="font-bold text-slate-900 dark:text-[#F1F5F9]">{prob.title}</span>
                         </div>
 
                         <div className="flex items-center gap-1">
@@ -554,7 +565,7 @@ export const AdminRoadmaps: React.FC = () => {
                             type="button"
                             disabled={idx === 0}
                             onClick={() => handleMoveOrder(idx, 'UP')}
-                            className="p-1 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800 rounded disabled:opacity-30 cursor-pointer"
+                            className="p-1 text-[#165B72] dark:text-[#65B6C6] hover:bg-[#165B72]/10 dark:hover:bg-[#165B72]/20 rounded disabled:opacity-30 cursor-pointer"
                             title={t('Di chuyển lên', 'Move up')}
                           >
                             <ArrowUp className="w-3.5 h-3.5" />
@@ -563,7 +574,7 @@ export const AdminRoadmaps: React.FC = () => {
                             type="button"
                             disabled={idx === selectedProblems.length - 1}
                             onClick={() => handleMoveOrder(idx, 'DOWN')}
-                            className="p-1 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800 rounded disabled:opacity-30 cursor-pointer"
+                            className="p-1 text-[#165B72] dark:text-[#65B6C6] hover:bg-[#165B72]/10 dark:hover:bg-[#165B72]/20 rounded disabled:opacity-30 cursor-pointer"
                             title={t('Di chuyển xuống', 'Move down')}
                           >
                             <ArrowDown className="w-3.5 h-3.5" />
@@ -571,7 +582,7 @@ export const AdminRoadmaps: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => handleRemoveProblem(prob.problemId)}
-                            className="p-1 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/60 rounded cursor-pointer"
+                            className="p-1 text-rose-500 hover:bg-rose-500/10 dark:hover:bg-rose-400/10 rounded cursor-pointer"
                             title={t('Bỏ khỏi lộ trình', 'Remove from roadmap')}
                           >
                             <X className="w-4 h-4" />
@@ -580,18 +591,18 @@ export const AdminRoadmaps: React.FC = () => {
                       </div>
                     ))
                   ) : (
-                    <p className="text-center py-4 text-slate-400 dark:text-slate-500 italic">{t('Chưa chọn bài tập nào cho lộ trình này.', 'No problems selected for this roadmap yet.')}</p>
+                    <p className="text-center py-4 text-slate-400 dark:text-[#7C8DA3] italic">{t('Chưa chọn bài tập nào cho lộ trình này.', 'No problems selected for this roadmap yet.')}</p>
                   )}
                 </div>
               </div>
             </form>
 
             {/* Footer Modal */}
-            <div className="px-6 py-3.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/50 flex justify-end gap-2">
+            <div className="px-6 py-3.5 border-t border-[#165B72]/20 dark:border-[#3A6676]/40 bg-[#F5F9FA] dark:bg-[#0B1220] flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setIsModalOpen(false)}
-                className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl font-bold text-xs transition-colors cursor-pointer"
+                className="px-4 py-2 border border-[#165B72]/20 dark:border-[#3A6676]/40 bg-white dark:bg-[#101A2A] hover:bg-[#165B72]/5 dark:hover:bg-[#165B72]/15 text-slate-700 dark:text-[#D6E8EE] rounded-full font-bold text-xs transition-colors cursor-pointer"
               >
                 {t('Hủy bỏ', 'Cancel')}
               </button>
@@ -599,13 +610,64 @@ export const AdminRoadmaps: React.FC = () => {
                 type="submit"
                 form="roadmapForm"
                 disabled={saving}
-                className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs flex items-center gap-2 shadow-2xs transition-colors disabled:opacity-50 cursor-pointer"
+                className="px-5 py-2 bg-[#165B72] hover:bg-[#15576E] dark:hover:bg-[#1B6D82] text-white rounded-full font-bold text-xs flex items-center gap-2 shadow-2xs transition-colors disabled:opacity-50 cursor-pointer"
               >
                 {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <span>{editingId ? t('Cập Nhật', 'Update') : t('Lưu Lộ Trình', 'Save Roadmap')}</span>
               </button>
             </div>
 
+          </div>
+        </div>
+      )}
+
+      {/* MODAL XÁC NHẬN XÓA LỘ TRÌNH */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0B1220]/70 backdrop-blur-sm">
+          <div className="bg-white dark:bg-[#101A2A] text-slate-900 dark:text-[#F1F5F9] w-full max-w-md rounded-xl shadow-2xl border border-[#165B72]/20 dark:border-[#3A6676]/40 overflow-hidden">
+            <div className="px-6 py-4 bg-rose-500/10 dark:bg-rose-500/15 border-b border-rose-500/20 dark:border-rose-500/30 flex justify-between items-center">
+              <h3 className="font-bold text-sm text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{t('Xác nhận xóa lộ trình', 'Confirm Delete Roadmap')}</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => !deleting && setDeleteTarget(null)}
+                disabled={deleting}
+                className="text-slate-500 dark:text-[#A8B5C5] hover:text-rose-600 dark:hover:text-rose-400 p-1 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-3 text-xs">
+              <p className="text-slate-600 dark:text-[#A8B5C5] leading-relaxed">
+                {t('Bạn có chắc chắn muốn xóa lộ trình', 'Are you sure you want to delete the roadmap')}{' '}
+                <strong className="text-slate-900 dark:text-[#F1F5F9]">"{deleteTarget.title}"</strong>?
+              </p>
+              <p className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
+                {t('Hành động này không thể hoàn tác.', 'This action cannot be undone.')}
+              </p>
+
+              <div className="flex justify-end gap-2 pt-3">
+                <button
+                  type="button"
+                  onClick={() => setDeleteTarget(null)}
+                  disabled={deleting}
+                  className="px-4 py-2 rounded-full text-xs font-bold border border-[#165B72]/20 dark:border-[#3A6676]/40 bg-white dark:bg-[#101A2A] hover:bg-[#165B72]/5 dark:hover:bg-[#165B72]/15 text-slate-700 dark:text-[#D6E8EE] transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {t('Hủy', 'Cancel')}
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmDeleteRoadmap}
+                  disabled={deleting}
+                  className="px-4 py-2 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors shadow-2xs cursor-pointer disabled:opacity-50"
+                >
+                  {deleting ? t('Đang xóa...', 'Deleting...') : t('Xóa lộ trình', 'Delete Roadmap')}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

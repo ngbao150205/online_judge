@@ -13,6 +13,7 @@ import {
 import type {
   SubmissionResult,
 } from '../types';
+import { useLanguage } from '../../../context/LanguageContext';
 
 interface SubmitOptions {
   problemId: string;
@@ -21,6 +22,7 @@ interface SubmitOptions {
 }
 
 export const useSubmission = () => {
+  const { t } = useLanguage();
   const [
     submissionResult,
     setSubmissionResult,
@@ -89,8 +91,7 @@ export const useSubmission = () => {
       if (pollCount >= maxPolls) {
         setSubmissionResult({
           status: 'ERROR',
-          compileLog:
-            'Không thể lấy trạng thái bài nộp.',
+          compileLog: t('Không thể lấy trạng thái bài nộp.', 'Could not retrieve submission status.'),
         });
 
         setLoading(false);
@@ -121,8 +122,7 @@ export const useSubmission = () => {
 
         setSubmissionResult({
           status: 'TIMEOUT',
-          compileLog:
-            'Quá thời gian chờ kết quả chấm bài.',
+          compileLog: t('Đã hết thời gian chờ kết quả chấm bài.', 'Timed out while waiting for grading results.'),
         });
 
         setLoading(false);
@@ -155,13 +155,13 @@ export const useSubmission = () => {
           ? results
               .map((item: any) => {
                 return [
-                  `Testcase #${item.number}`,
-                  `Status: ${item.status}`,
+                  `${t('Testcase', 'Test case')} #${item.number}`,
+                  `${t('Trạng thái', 'Status')}: ${item.status}`,
                   item.output
-                    ? `Output: ${item.output}`
-                    : 'Output: (Không có output)',
+                    ? `${t('Kết quả', 'Output')}: ${item.output}`
+                    : `${t('Kết quả', 'Output')}: ${t('(Không có kết quả)', '(No output)')}`,
                   item.errorLog
-                    ? `Error: ${item.errorLog}`
+                    ? `${t('Lỗi', 'Error')}: ${item.errorLog}`
                     : '',
                 ]
                   .filter(Boolean)
@@ -181,7 +181,7 @@ export const useSubmission = () => {
 
       stdout:
         stdout ||
-        '(Không có output)',
+        t('(Không có kết quả)', '(No output)'),
 
 
       results,
@@ -283,8 +283,7 @@ export const useSubmission = () => {
                     setSubmissionResult({
                       status:
                         'ERROR',
-                      compileLog:
-                        'Có lỗi xảy ra khi lấy kết quả chấm bài.',
+                      compileLog: t('Đã xảy ra lỗi khi lấy kết quả chấm bài.', 'An error occurred while retrieving grading results.'),
                     });
 
                     setLoading(false);
@@ -306,13 +305,13 @@ export const useSubmission = () => {
             compileLog:
               error instanceof Error
                 ? error.message
-                : 'Không thể nộp bài.',
+              : t('Không thể nộp bài.', 'Could not submit the solution.'),
           });
 
           setLoading(false);
         }
       },
-      [clearPolling]
+      [clearPolling, t]
     );
 
   useEffect(() => {
