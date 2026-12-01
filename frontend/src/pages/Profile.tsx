@@ -1,6 +1,7 @@
+import { logout } from '../services/session';
 import React, { useEffect, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import axios from 'axios';
+import api from '../services/api';
 import { 
   User, 
   Mail, 
@@ -50,16 +51,8 @@ export const Profile: React.FC = () => {
 
   useEffect(() => {
     const fetchUserProfile = async () => {
-      const token = localStorage.getItem('token');
-      if (!token) {
-        navigate('/login');
-        return;
-      }
-
       try {
-        const res = await axios.get('http://localhost:5001/api/auth/me', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
+        const res = await api.get('/auth/me');
 
         const userData = res?.data?.data || res?.data;
         if (userData) {
@@ -71,6 +64,7 @@ export const Profile: React.FC = () => {
         }
       } catch (err: any) {
         console.error('Lỗi khi tải thông tin profile:', err);
+        if (err?.response?.status === 401) navigate('/login');
         setStatusMsg({
           type: 'error',
           text: 'FETCH_ERROR',
@@ -89,13 +83,8 @@ export const Profile: React.FC = () => {
     setSaving(true);
     setStatusMsg(null);
 
-    const token = localStorage.getItem('token');
     try {
-      const res = await axios.put(
-        'http://localhost:5001/api/auth/me',
-        { name: formData.name },
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
+      const res = await api.put('/auth/me', { name: formData.name });
 
       const updatedUser = res?.data?.data || res?.data;
       setUser((prev: any) => ({ ...prev, ...updatedUser, name: formData.name }));
@@ -132,11 +121,9 @@ export const Profile: React.FC = () => {
     }
 
     setChangingPassword(true);
-    const token = localStorage.getItem('token');
-
     try {
-      await axios.put(
-        'http://localhost:5001/api/auth/change-password',
+      await api.put(
+        '/auth/change-password',
         {
           oldPassword: passwordData.currentPassword,
           currentPassword: passwordData.currentPassword,
@@ -144,13 +131,9 @@ export const Profile: React.FC = () => {
           newPassword: passwordData.newPassword,
           confirmPassword: passwordData.confirmPassword,
         },
-        { headers: { Authorization: `Bearer ${token}` } }
       );
 
-      setStatusMsg({
-        type: 'success',
-        text: 'CHANGE_PWD_SUCCESS',
-      });
+      navigate('/login');
       setIsPasswordModalOpen(false);
       setPasswordData({ currentPassword: '', newPassword: '', confirmPassword: '' });
     } catch (err: any) {
@@ -166,9 +149,8 @@ export const Profile: React.FC = () => {
   };
 
   // Xử lý Đăng xuất
-  const handleLogout = () => {
-    localStorage.removeItem('token');
-    localStorage.removeItem('role');
+  const handleLogout = async () => {
+    try { await logout(); } catch { alert('Không thể đăng xuất khỏi máy chủ. Vui lòng thử lại.'); return; }
     navigate('/login');
   };
 
@@ -191,7 +173,7 @@ export const Profile: React.FC = () => {
   if (loading) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400">
-        <Loader2 className="w-8 h-8 text-blue-600 dark:text-blue-400 animate-spin mb-2" />
+        <Loader2 className="w-8 h-8 text-slate-600 dark:text-slate-400 animate-spin mb-2" />
         <span className="text-xs font-medium">{t('Đang tải thông tin cá nhân...', 'Loading profile...')}</span>
       </div>
     );
@@ -207,14 +189,14 @@ export const Profile: React.FC = () => {
         <div className="max-w-5xl mx-auto px-6 py-4 flex items-center justify-between">
           <Link
             to="/"
-            className="flex items-center space-x-2 text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 font-bold text-xs transition-colors"
+            className="flex items-center space-x-2 text-slate-600 dark:text-slate-300 hover:text-slate-600 dark:hover:text-slate-400 font-bold text-xs transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>{t('Quay lại trang chủ', 'Back to Home')}</span>
           </Link>
 
           <span className="font-extrabold text-sm tracking-wider uppercase text-slate-900 dark:text-white flex items-center gap-2">
-            <User className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            <User className="w-4 h-4 text-slate-600 dark:text-slate-400" />
             <span>{t('Thông Tin Cá Nhân', 'User Profile')}</span>
           </span>
         </div>
@@ -223,8 +205,8 @@ export const Profile: React.FC = () => {
       {/* NỘI DUNG CHÍNH */}
       <main className="max-w-3xl mx-auto px-6 mt-8 space-y-6">
         {/* Banner Profile Summary */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 shadow-sm border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center space-y-4 sm:space-y-0 sm:space-x-6 transition-colors">
-          <div className="w-20 h-20 bg-blue-600 dark:bg-blue-500 rounded-full flex items-center justify-center text-3xl font-extrabold text-white uppercase shadow-md ring-4 ring-blue-100 dark:ring-blue-950 shrink-0">
+        <div className="bg-gradient-to-br from-[#D9F2EA] to-[#DDF0F6] dark:from-[#102B2E] dark:to-[#122536] rounded-2xl p-6 shadow-sm border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center space-y-4 sm:space-y-0 sm:space-x-6 transition-colors">
+          <div className="w-20 h-20 bg-slate-600 dark:bg-slate-500 rounded-full flex items-center justify-center text-3xl font-extrabold text-white uppercase shadow-md ring-4 ring-slate-100 dark:ring-slate-950 shrink-0">
             {userInitial}
           </div>
 
@@ -234,7 +216,7 @@ export const Profile: React.FC = () => {
               {user?.email || t('Chưa cập nhật email', 'Email not updated')}
             </p>
             <div className="mt-3 flex flex-wrap justify-center sm:justify-start gap-2">
-              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-blue-50 dark:bg-blue-950/80 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900/50">
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-50 dark:bg-slate-950/80 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-900/50">
                 <Shield className="w-3 h-3 mr-1" />
                 {user?.role || 'STUDENT'}
               </span>
@@ -283,7 +265,7 @@ export const Profile: React.FC = () => {
                   onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                   placeholder={t('Nhập họ và tên của bạn', 'Enter your full name')}
                   required
-                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl pl-9 pr-3 py-2 text-xs font-medium outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
+                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl pl-9 pr-3 py-2 text-xs font-medium outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-500 transition-all"
                 />
               </div>
             </div>
@@ -307,7 +289,7 @@ export const Profile: React.FC = () => {
               <button
                 type="submit"
                 disabled={saving}
-                className="flex items-center space-x-1.5 px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
+                className="flex items-center space-x-1.5 px-5 py-2 bg-slate-600 hover:bg-slate-700 text-white font-bold text-xs rounded-full shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
               >
                 {saving ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -321,7 +303,7 @@ export const Profile: React.FC = () => {
         </div>
 
         {/* Thiết lập bổ sung & Đăng xuất */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 p-6 space-y-4 transition-colors">
+        <div className="bg-gradient-to-br from-[#D9F2EA] to-[#DDF0F6] dark:from-[#102B2E] dark:to-[#122536] rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 p-6 space-y-4 transition-colors">
           <h2 className="text-sm font-extrabold text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-3">
             {t('Bảo Mật & Tài Khoản', 'Security & Account')}
           </h2>
@@ -345,7 +327,7 @@ export const Profile: React.FC = () => {
                 setModalError(null);
                 setIsPasswordModalOpen(true);
               }}
-              className="px-3.5 py-2 border border-slate-200 dark:border-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/60 hover:border-blue-200 dark:hover:border-blue-900/50 text-slate-700 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 text-xs font-bold rounded-xl transition-colors cursor-pointer"
+              className="px-3.5 py-2 border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-950/60 hover:border-slate-200 dark:hover:border-slate-900/50 text-slate-700 dark:text-slate-300 hover:text-slate-600 dark:hover:text-slate-400 text-xs font-bold rounded-full transition-colors cursor-pointer"
             >
               {t('Đổi mật khẩu', 'Change Password')}
             </button>
@@ -354,7 +336,7 @@ export const Profile: React.FC = () => {
           <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex justify-end">
             <button
               onClick={handleLogout}
-              className="flex items-center space-x-1.5 px-4 py-2 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/80 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/50 font-bold text-xs rounded-xl transition-colors cursor-pointer"
+              className="flex items-center space-x-1.5 px-4 py-2 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/80 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/50 font-bold text-xs rounded-full transition-colors cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
               <span>{t('Đăng xuất khỏi thiết bị', 'Log out from device')}</span>
@@ -371,7 +353,7 @@ export const Profile: React.FC = () => {
             {/* Header Modal */}
             <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/50 dark:bg-slate-950/50">
               <h3 className="font-bold text-slate-900 dark:text-white text-sm flex items-center gap-2">
-                <Lock className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <Lock className="w-4 h-4 text-slate-600 dark:text-slate-400" />
                 <span>{t('Đổi Mật Khẩu', 'Change Password')}</span>
               </h3>
               <button
@@ -405,7 +387,7 @@ export const Profile: React.FC = () => {
                     }
                     placeholder={t('Nhập mật khẩu hiện tại', 'Enter current password')}
                     required
-                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl pl-3 pr-9 py-2 text-xs font-medium outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl pl-3 pr-9 py-2 text-xs font-medium outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-500"
                   />
                   <button
                     type="button"
@@ -430,7 +412,7 @@ export const Profile: React.FC = () => {
                     }
                     placeholder={t('Nhập mật khẩu mới (tối thiểu 6 ký tự)', 'Enter new password (min 6 characters)')}
                     required
-                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl pl-3 pr-9 py-2 text-xs font-medium outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl pl-3 pr-9 py-2 text-xs font-medium outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-500"
                   />
                   <button
                     type="button"
@@ -454,7 +436,7 @@ export const Profile: React.FC = () => {
                   }
                   placeholder={t('Nhập lại mật khẩu mới', 'Re-enter new password')}
                   required
-                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl px-3 py-2 text-xs font-medium outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl px-3 py-2 text-xs font-medium outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-500"
                 />
               </div>
 
@@ -463,14 +445,14 @@ export const Profile: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setIsPasswordModalOpen(false)}
-                  className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold rounded-xl text-xs transition-colors cursor-pointer"
+                  className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold rounded-full text-xs transition-colors cursor-pointer"
                 >
                   {t('Hủy bỏ', 'Cancel')}
                 </button>
                 <button
                   type="submit"
                   disabled={changingPassword}
-                  className="flex items-center space-x-1.5 px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
+                  className="flex items-center space-x-1.5 px-5 py-2 bg-slate-600 hover:bg-slate-700 text-white font-bold text-xs rounded-full shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
                 >
                   {changingPassword && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>

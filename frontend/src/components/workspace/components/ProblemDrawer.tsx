@@ -1,33 +1,16 @@
-import {
-  Clock3,
-  Cpu,
-  X,
-} from 'lucide-react';
-
-import type {
-  Problem,
-  Testcase,
-} from '../types';
+import { Clock3, Cpu, X } from 'lucide-react';
+import type { Problem, Testcase } from '../types';
+import { useLanguage } from '../../../context/LanguageContext';
 
 interface ProblemDrawerProps {
   problem: Problem;
-
   open: boolean;
-
   onClose: () => void;
 }
 
-const parseJSON = <T,>(
-  value: T | string | undefined
-): T | undefined => {
-  if (value === undefined) {
-    return undefined;
-  }
-
-  if (typeof value !== 'string') {
-    return value;
-  }
-
+const parseJSON = <T,>(value: T | string | undefined): T | undefined => {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') return value;
   try {
     return JSON.parse(value) as T;
   } catch {
@@ -35,218 +18,132 @@ const parseJSON = <T,>(
   }
 };
 
-const getTestcases = (
-  problem: Problem
-): Testcase[] => {
-  if (
-    Array.isArray(problem.testcases) &&
-    problem.testcases.length > 0
-  ) {
+const getTestcases = (problem: Problem): Testcase[] => {
+  if (Array.isArray(problem.testcases) && problem.testcases.length > 0) {
     return problem.testcases;
   }
 
-  const samples = parseJSON<
-    Testcase[]
-  >(problem.sampleTestcases);
-
-  if (
-    Array.isArray(samples)
-  ) {
-    return samples;
-  }
-
-  return [];
+  const samples = parseJSON<Testcase[]>(problem.sampleTestcases);
+  return Array.isArray(samples) ? samples : [];
 };
 
-const getDifficultyClass = (
-  difficulty?: string
-) => {
-  switch (
-    difficulty?.toLowerCase()
-  ) {
+const difficultyClass = (difficulty?: string) => {
+  switch (difficulty?.toLowerCase()) {
     case 'easy':
     case 'dễ':
-      return 'bg-green-100 text-green-700';
-
+      return 'border-emerald-500/25 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300';
     case 'medium':
     case 'trung bình':
-      return 'bg-yellow-100 text-yellow-700';
-
+      return 'border-amber-500/30 bg-amber-500/15 text-amber-800 dark:text-amber-300';
     case 'hard':
     case 'khó':
-      return 'bg-red-100 text-red-700';
-
+      return 'border-rose-500/65 bg-[#131E31] text-slate-50 dark:border-rose-500/65 dark:bg-rose-500/15 dark:text-rose-300';
     default:
-      return 'bg-gray-100 text-gray-700';
+      return 'border-[#165B72]/20 bg-[#E8F1F4] text-[#165B72] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200';
   }
 };
 
-export const ProblemDrawer = ({
-  problem,
-  open,
-  onClose,
-}: ProblemDrawerProps) => {
-  if (!open) {
-    return null;
+const difficultyLabel = (difficulty: string, t: (vi: string, en: string) => string) => {
+  switch (difficulty.toUpperCase()) {
+    case 'EASY':
+    case 'DỄ': return t('Dễ', 'Easy');
+    case 'MEDIUM':
+    case 'TRUNG BÌNH': return t('Trung bình', 'Medium');
+    case 'HARD':
+    case 'KHÓ': return t('Khó', 'Hard');
+    default: return difficulty;
   }
+};
 
-  const testcases =
-    getTestcases(problem);
+const metaClass = 'inline-flex items-center gap-1.5 rounded-full border border-[#165B72]/20 bg-[#F5F9FA] px-3 py-1 text-xs text-slate-600 dark:border-slate-700 dark:bg-[#0D1522] dark:text-[#A8B5C5]';
+const sectionTitleClass = 'mb-2 text-sm font-semibold text-slate-900 dark:text-[#F1F5F9]';
+const infoBoxClass = 'whitespace-pre-wrap rounded-xl border border-[#165B72]/15 bg-[#F5F9FA] p-3 text-sm leading-6 text-slate-700 dark:border-slate-800 dark:bg-[#0B111D] dark:text-[#D6E0E8]';
+
+export const ProblemDrawer = ({ problem, open, onClose }: ProblemDrawerProps) => {
+  const { t } = useLanguage();
+  if (!open) return null;
+
+  const testcases = getTestcases(problem);
 
   return (
     <>
-      {/* Overlay */}
-      <div
-        className="fixed inset-0 z-40 bg-black/30"
+      <button
+        type="button"
+        aria-label={t('Đóng ngăn đề bài', 'Close problem panel')}
+        className="fixed inset-0 z-40 cursor-default bg-slate-950/35 backdrop-blur-[1px]"
         onClick={onClose}
       />
 
-      {/* Drawer */}
-      <aside className="fixed top-0 right-0 z-50 h-screen w-full max-w-xl bg-white shadow-2xl flex flex-col">
-        {/* Header */}
-        <div className="h-14 shrink-0 border-b border-gray-200 px-4 flex items-center justify-between">
-          <div className="min-w-0">
-            <h2 className="font-semibold text-gray-900 truncate">
-              {problem.title}
-            </h2>
-          </div>
-
+      <aside className="workspace-drawer-enter fixed inset-y-0 right-0 z-50 flex w-full max-w-xl flex-col border-l border-[#165B72]/20 bg-white text-slate-900 shadow-2xl dark:border-slate-800 dark:bg-[#131D2E] dark:text-[#F1F5F9]">
+        <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-[#165B72]/15 bg-[#E8F1F4] px-5 dark:border-slate-800 dark:bg-[#131D2E]">
+          <h2 className="truncate text-base font-bold">{problem.title}</h2>
           <button
             type="button"
             onClick={onClose}
-            className="h-9 w-9 rounded-lg flex items-center justify-center hover:bg-gray-100 transition"
+            aria-label={t('Đóng', 'Close')}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#165B72]/20 text-[#165B72] transition hover:bg-[#165B72]/10 dark:border-slate-700 dark:text-[#38BDF8] dark:hover:bg-slate-800"
           >
             <X size={18} />
           </button>
-        </div>
+        </header>
 
-        {/* Content */}
-        <div className="flex-1 overflow-y-auto p-5">
-          {/* Meta */}
-          <div className="flex flex-wrap items-center gap-2 mb-6">
-            <span
-              className={`px-2.5 py-1 rounded-full text-xs font-medium ${getDifficultyClass(
-                problem.difficulty
-              )}`}
-            >
-              {problem.difficulty}
+        <div className="flex-1 overflow-y-auto p-5 sm:p-6">
+          <div className="mb-7 flex flex-wrap items-center gap-2">
+            <span className={`rounded-full border px-3 py-1 text-xs font-semibold ${difficultyClass(problem.difficulty)}`}>
+              {difficultyLabel(problem.difficulty, t)}
             </span>
-
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-gray-100 text-gray-600 text-xs">
-              <Clock3 size={13} />
-              {problem.timeLimit} ms
-            </span>
-
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-gray-100 text-gray-600 text-xs">
-              <Cpu size={13} />
-              {problem.memoryLimit} MB
-            </span>
+            <span className={metaClass}><Clock3 size={13} />{problem.timeLimit} ms</span>
+            <span className={metaClass}><Cpu size={13} />{problem.memoryLimit} MB</span>
           </div>
 
-          {/* Description */}
           <section className="mb-7">
-            <h3 className="text-sm font-semibold text-gray-900 mb-2">
-              Đề bài
-            </h3>
-
-            <div className="text-sm text-gray-700 leading-6 whitespace-pre-wrap">
-              {problem.description ||
-                'Không có mô tả.'}
+            <h3 className={sectionTitleClass}>{t('Đề bài', 'Problem')}</h3>
+            <div className="whitespace-pre-wrap text-sm leading-6 text-slate-700 dark:text-[#D6E0E8]">
+              {problem.description || t('Không có mô tả.', 'No description available.')}
             </div>
           </section>
 
-          {/* Input */}
           {problem.inputFormat && (
             <section className="mb-7">
-              <h3 className="text-sm font-semibold text-gray-900 mb-2">
-                Input
-              </h3>
-
-              <div className="rounded-lg bg-gray-50 border border-gray-200 p-3 text-sm text-gray-700 whitespace-pre-wrap">
-                {problem.inputFormat}
-              </div>
+              <h3 className={sectionTitleClass}>{t('Dữ liệu vào', 'Input')}</h3>
+              <div className={infoBoxClass}>{problem.inputFormat}</div>
             </section>
           )}
 
-          {/* Output */}
           {problem.outputFormat && (
             <section className="mb-7">
-              <h3 className="text-sm font-semibold text-gray-900 mb-2">
-                Output
-              </h3>
-
-              <div className="rounded-lg bg-gray-50 border border-gray-200 p-3 text-sm text-gray-700 whitespace-pre-wrap">
-                {problem.outputFormat}
-              </div>
+              <h3 className={sectionTitleClass}>{t('Dữ liệu ra', 'Output')}</h3>
+              <div className={infoBoxClass}>{problem.outputFormat}</div>
             </section>
           )}
 
-          {/* Examples */}
           {testcases.length > 0 && (
             <section>
-              <h3 className="text-sm font-semibold text-gray-900 mb-3">
-                Ví dụ
-              </h3>
-
+              <h3 className="mb-3 text-sm font-semibold text-slate-900 dark:text-[#F1F5F9]">{t('Ví dụ minh họa', 'Examples')}</h3>
               <div className="space-y-4">
-                {testcases.map(
-                  (
-                    testcase,
-                    index
-                  ) => (
-                    <div
-                      key={
-                        testcase.id ||
-                        index
-                      }
-                      className="rounded-lg border border-gray-200 overflow-hidden"
-                    >
-                      <div className="px-3 py-2 bg-gray-50 border-b border-gray-200">
-                        <span className="text-xs font-semibold text-gray-700">
-                          Ví dụ {index + 1}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-1 md:grid-cols-2">
-                        <div className="p-3 border-b md:border-b-0 md:border-r border-gray-200">
-                          <div className="text-xs font-medium text-gray-500 mb-2">
-                            Input
-                          </div>
-
-                          <pre className="text-xs font-mono text-gray-800 whitespace-pre-wrap">
-                            {testcase.inputData ||
-                              '(empty)'}
-                          </pre>
-                        </div>
-
-                        <div className="p-3">
-                          <div className="text-xs font-medium text-gray-500 mb-2">
-                            Output
-                          </div>
-
-                          <pre className="text-xs font-mono text-gray-800 whitespace-pre-wrap">
-                            {testcase.expectedOutput ||
-                              '(empty)'}
-                          </pre>
-                        </div>
-                      </div>
-
-                      {testcase.explanation && (
-                        <div className="px-3 py-3 border-t border-gray-200 bg-gray-50">
-                          <div className="text-xs font-medium text-gray-500 mb-1">
-                            Giải thích
-                          </div>
-
-                          <div className="text-xs text-gray-700 leading-5 whitespace-pre-wrap">
-                            {
-                              testcase.explanation
-                            }
-                          </div>
-                        </div>
-                      )}
+                {testcases.map((testcase, index) => (
+                  <article key={testcase.id || index} className="overflow-hidden rounded-xl border border-[#165B72]/20 dark:border-slate-800">
+                    <div className="border-b border-[#165B72]/15 bg-[#E8F1F4] px-4 py-2.5 dark:border-slate-800 dark:bg-[#0D1522]">
+                      <span className="text-xs font-semibold text-[#165B72] dark:text-[#38BDF8]">{t('Ví dụ', 'Example')} {index + 1}</span>
                     </div>
-                  )
-                )}
+                    <div className="grid grid-cols-1 divide-y divide-[#165B72]/15 dark:divide-slate-800 sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+                      <div className="min-w-0 p-4">
+                        <div className="mb-2 text-xs font-medium text-slate-500 dark:text-[#A8B5C5]">{t('Dữ liệu vào', 'Input')}</div>
+                        <pre className="whitespace-pre-wrap break-words font-mono text-xs text-slate-800 dark:text-[#D6E0E8]">{testcase.inputData || t('(Trống)', '(Empty)')}</pre>
+                      </div>
+                      <div className="min-w-0 p-4">
+                        <div className="mb-2 text-xs font-medium text-slate-500 dark:text-[#A8B5C5]">{t('Dữ liệu ra', 'Output')}</div>
+                        <pre className="whitespace-pre-wrap break-words font-mono text-xs text-slate-800 dark:text-[#D6E0E8]">{testcase.expectedOutput || t('(Trống)', '(Empty)')}</pre>
+                      </div>
+                    </div>
+                    {testcase.explanation && (
+                      <div className="border-t border-[#165B72]/15 bg-[#F5F9FA] px-4 py-3 dark:border-slate-800 dark:bg-[#0D1522]">
+                        <div className="mb-1 text-xs font-medium text-slate-500 dark:text-[#A8B5C5]">{t('Giải thích', 'Explanation')}</div>
+                        <p className="whitespace-pre-wrap text-xs leading-5 text-slate-700 dark:text-[#D6E0E8]">{testcase.explanation}</p>
+                      </div>
+                    )}
+                  </article>
+                ))}
               </div>
             </section>
           )}

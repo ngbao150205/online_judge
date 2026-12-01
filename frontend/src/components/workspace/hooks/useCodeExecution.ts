@@ -14,6 +14,7 @@ import {
 import type {
   RunResult,
 } from '../types';
+import { useLanguage } from '../../../context/LanguageContext';
 
 interface RunCodeOptions {
   problemId?: string;
@@ -23,6 +24,7 @@ interface RunCodeOptions {
 }
 
 export const useCodeExecution = () => {
+  const { t } = useLanguage();
   const [
     runResult,
     setRunResult,
@@ -65,8 +67,7 @@ export const useCodeExecution = () => {
 
         setRunResult({
           status: 'EXECUTING',
-          stdout:
-            'Đang biên dịch và chạy chương trình...',
+          stdout: t('Đang biên dịch và chạy chương trình...', 'Compiling and running your program...'),
         });
 
         try {
@@ -99,8 +100,7 @@ export const useCodeExecution = () => {
                   setRunResult({
                     status:
                       'ERROR',
-                    stdout:
-                      'Không thể lấy trạng thái thực thi.',
+                    stdout: t('Không thể lấy trạng thái thực thi.', 'Could not retrieve execution status.'),
                   });
 
                   setLoading(false);
@@ -134,8 +134,7 @@ export const useCodeExecution = () => {
                   setRunResult({
                     status:
                       'TIMEOUT',
-                    stdout:
-                      'Quá thời gian chờ kết quả thực thi.',
+                    stdout: t('Đã hết thời gian chờ kết quả thực thi.', 'Timed out while waiting for execution results.'),
                   });
 
                   setLoading(false);
@@ -164,7 +163,7 @@ export const useCodeExecution = () => {
                 stdout:
                   stdout ||
                   stderr ||
-                  'Không có output.',
+                  t('Không có kết quả đầu ra.', 'No output.'),
 
                 executionTime:
                   data?.executionTime !=
@@ -222,8 +221,7 @@ export const useCodeExecution = () => {
                     setRunResult({
                       status:
                         'ERROR',
-                      stdout:
-                        'Có lỗi xảy ra khi lấy kết quả thực thi.',
+                      stdout: t('Đã xảy ra lỗi khi lấy kết quả thực thi.', 'An error occurred while retrieving execution results.'),
                     });
 
                     setLoading(false);
@@ -245,13 +243,13 @@ export const useCodeExecution = () => {
             stdout:
               error instanceof Error
                 ? error.message
-                : 'Không thể chạy chương trình.',
+                : t('Không thể chạy chương trình.', 'Could not run the program.'),
           });
 
           setLoading(false);
         }
       },
-      [clearPolling]
+      [clearPolling, t]
     );
 
 const runProblemCode = useCallback(
@@ -270,8 +268,7 @@ const runProblemCode = useCallback(
 
     setRunResult({
       status: 'RUNNING',
-      stdout:
-        'Đang chạy các testcase công khai...',
+      stdout: t('Đang chạy các testcase công khai...', 'Running public test cases...'),
     });
 
     try {
@@ -295,8 +292,7 @@ const runProblemCode = useCallback(
             if (pollCount >= maxPolls) {
               setRunResult({
                 status: 'ERROR',
-                stdout:
-                  'Không thể lấy trạng thái thực thi.',
+                  stdout: t('Không thể lấy trạng thái thực thi.', 'Could not retrieve execution status.'),
               });
 
               setLoading(false);
@@ -335,8 +331,7 @@ const runProblemCode = useCallback(
 
               setRunResult({
                 status: 'RUNNING',
-                stdout:
-                  `Đang chạy testcase ${completed}/${total}...`,
+                stdout: t(`Đang chạy testcase ${completed}/${total}...`, `Running test case ${completed}/${total}...`),
                 total,
                 completed,
                 passed:
@@ -351,8 +346,7 @@ const runProblemCode = useCallback(
             if (pollCount >= maxPolls) {
               setRunResult({
                 status: 'TIMEOUT',
-                stdout:
-                  'Quá thời gian chờ kết quả thực thi.',
+                stdout: t('Đã hết thời gian chờ kết quả thực thi.', 'Timed out while waiting for execution results.'),
               });
 
               setLoading(false);
@@ -407,13 +401,13 @@ const runProblemCode = useCallback(
               stdout: results
   .map((item: any) => {
     return [
-      `Testcase #${item.number}`,
-      `Status: ${item.status}`,
+      `${t('Testcase', 'Test case')} #${item.number}`,
+      `${t('Trạng thái', 'Status')}: ${item.status}`,
       item.isHidden
-        ? 'Output: Hidden testcase'
-        : `Output: ${item.output || '(Không có output)'}`,
+        ? `${t('Kết quả: testcase ẩn', 'Output: hidden test case')}`
+        : `${t('Kết quả', 'Output')}: ${item.output || t('(Không có kết quả)', '(No output)')}`,
       item.errorLog
-        ? `Error: ${item.errorLog}`
+        ? `${t('Lỗi', 'Error')}: ${item.errorLog}`
         : '',
     ]
       .filter(Boolean)
@@ -471,7 +465,7 @@ const runProblemCode = useCallback(
             stdout:
               stdout ||
               stderr ||
-              'Không có output.',
+              t('Không có kết quả đầu ra.', 'No output.'),
 
             executionTime:
               data?.executionTime !=
@@ -521,8 +515,7 @@ const runProblemCode = useCallback(
 
                 setRunResult({
                   status: 'ERROR',
-                  stdout:
-                    'Có lỗi xảy ra khi lấy kết quả thực thi.',
+                    stdout: t('Đã xảy ra lỗi khi lấy kết quả thực thi.', 'An error occurred while retrieving execution results.'),
                 });
 
                 setLoading(false);
@@ -544,13 +537,13 @@ const runProblemCode = useCallback(
         stdout:
           error instanceof Error
             ? error.message
-            : 'Không thể chạy chương trình.',
+            : t('Không thể chạy chương trình.', 'Could not run the program.'),
       });
 
       setLoading(false);
     }
   },
-  [clearPolling]
+  [clearPolling, t]
 );
 
   useEffect(() => {

@@ -7,3 +7,57 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   background-color: #f8fafc;
 }
+
+@keyframes stats-marquee {
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+.stats-marquee-track {
+  animation: stats-marquee 38s linear infinite;
+  will-change: transform;
+}
+
+.stats-marquee:hover .stats-marquee-track,
+.stats-marquee:focus-within .stats-marquee-track {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stats-marquee-track {
+    animation: none;
+    transform: none;
+  }
+
+  .stats-marquee-group[aria-hidden='true'] {
+    display: none;
+  }
+
+  .stats-marquee {
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
+  }
+}
+
+@keyframes workspace-drawer-enter {
+  from {
+    opacity: 0.75;
+    transform: translateX(1.5rem);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.workspace-drawer-enter {
+  animation: workspace-drawer-enter 220ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-drawer-enter {
+    animation: none;
+  }
+}

@@ -24,8 +24,8 @@ export const ResetPassword: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (otp.length !== 4) {
-      setError(t('Mã OTP phải gồm đúng 4 chữ số!', 'OTP code must be exactly 4 digits!'));
+    if (otp.length !== 6) {
+      setError(t('Mã OTP phải gồm đúng 6 chữ số!', 'OTP code must be exactly 6 digits!'));
       return;
     }
 
@@ -38,7 +38,7 @@ export const ResetPassword: React.FC = () => {
     setError('');
 
     try {
-      // Gửi request chứa email, mã OTP 4 số và mật khẩu mới
+      // Gửi request chứa email, mã OTP 6 số và mật khẩu mới
       await api.post('/auth/reset-password', {
         email,
         otp,
@@ -66,7 +66,7 @@ export const ResetPassword: React.FC = () => {
         <div className="flex items-center justify-between">
           <Link
             to="/forgot-password"
-            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-slate-600 dark:hover:text-slate-400 transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>{t('Gửi lại mã', 'Resend code')}</span>
@@ -75,11 +75,11 @@ export const ResetPassword: React.FC = () => {
 
         <div className="space-y-1">
           <h2 className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
-            <KeyRound className="w-6 h-6 text-blue-600 dark:text-blue-400" />
+            <KeyRound className="w-6 h-6 text-slate-600 dark:text-slate-400" />
             <span>{t('Đặt lại mật khẩu', 'Reset Password')}</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            {t('Nhập mã OTP 4 số đã nhận và mật khẩu mới', 'Enter the 4-digit OTP code received and your new password')}
+            {t('Nhập mã OTP 6 số đã nhận và mật khẩu mới', 'Enter the 6-digit OTP code received and your new password')}
           </p>
         </div>
 
@@ -104,25 +104,25 @@ export const ResetPassword: React.FC = () => {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="student@example.com"
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl pl-9 pr-3 py-2.5 font-medium outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all text-xs"
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl pl-9 pr-3 py-2.5 font-medium outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-500 transition-all text-xs"
               />
             </div>
           </div>
 
-          {/* Ô nhập mã OTP 4 chữ số */}
+          {/* Ô nhập mã OTP 6 chữ số */}
           <div>
             <label className="block font-bold text-slate-800 dark:text-slate-200 mb-1 text-center">
-              {t('Mã xác minh OTP (4 chữ số) *', 'OTP Verification Code (4 digits) *')}
+              {t('Mã xác minh OTP (6 chữ số) *', 'OTP Verification Code (6 digits) *')}
             </label>
             <input
               type="text"
               required
-              maxLength={4}
+              maxLength={6}
               pattern="[0-9]*"
               value={otp}
               onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))} // Chỉ cho phép nhập số
-              placeholder="••••"
-              className="w-full py-3 bg-slate-50 dark:bg-slate-950 border-2 border-blue-500 dark:border-blue-500 text-slate-900 dark:text-slate-100 rounded-xl text-center text-3xl font-mono tracking-[0.5em] focus:ring-2 focus:ring-blue-500/20 outline-none transition-all"
+              placeholder="••••••"
+              className="w-full py-3 bg-slate-50 dark:bg-slate-950 border-2 border-slate-500 dark:border-slate-500 text-slate-900 dark:text-slate-100 rounded-xl text-center text-3xl font-mono tracking-[0.5em] focus:ring-2 focus:ring-slate-500/20 outline-none transition-all"
             />
           </div>
 
@@ -139,7 +139,7 @@ export const ResetPassword: React.FC = () => {
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder={t('Nhập mật khẩu mới (tối thiểu 6 ký tự)', 'Enter new password (min 6 characters)')}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl pl-9 pr-9 py-2.5 font-medium outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all text-xs"
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl pl-9 pr-9 py-2.5 font-medium outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-500 transition-all text-xs"
               />
               <button
                 type="button"
@@ -163,7 +163,7 @@ export const ResetPassword: React.FC = () => {
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder={t('Nhập lại mật khẩu mới', 'Re-enter new password')}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl pl-9 pr-9 py-2.5 font-medium outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all text-xs"
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl pl-9 pr-9 py-2.5 font-medium outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-500 transition-all text-xs"
               />
               <button
                 type="button"
@@ -178,7 +178,7 @@ export const ResetPassword: React.FC = () => {
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-2xs hover:shadow-xs transition-all flex items-center justify-center space-x-2 cursor-pointer disabled:opacity-50 mt-2"
+            className="w-full py-2.5 px-4 bg-slate-600 hover:bg-slate-700 text-white font-bold text-xs rounded-xl shadow-2xs hover:shadow-xs transition-all flex items-center justify-center space-x-2 cursor-pointer disabled:opacity-50 mt-2"
           >
             {loading ? (
               <Loader2 className="w-4 h-4 animate-spin" />
@@ -190,7 +190,7 @@ export const ResetPassword: React.FC = () => {
 
         <p className="text-center text-xs text-slate-500 dark:text-slate-400 pt-3 border-t border-slate-100 dark:border-slate-800">
           {t('Nhớ ra mật khẩu?', 'Remember your password?')}{' '}
-          <Link to="/login" className="text-blue-600 dark:text-blue-400 font-bold hover:underline ml-1">
+          <Link to="/login" className="text-slate-600 dark:text-slate-400 font-bold hover:underline ml-1">
             {t('Đăng nhập ngay', 'Log in now')}
           </Link>
         </p>

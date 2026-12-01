@@ -1,3 +1,4 @@
+import { API_BASE_URL } from '../config/api';
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Mail, ArrowLeft, KeyRound, CheckCircle2, Loader2, AlertCircle, X } from 'lucide-react';
@@ -9,6 +10,7 @@ export const ForgotPassword: React.FC = () => {
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [isSent, setIsSent] = useState(false);
+  const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -19,7 +21,11 @@ export const ForgotPassword: React.FC = () => {
 
     try {
       // Gọi API Backend cổng 5001
-      await axios.post('http://localhost:5001/api/auth/forgot-password', { email });
+      const response = await axios.post(`${API_BASE_URL}/auth/forgot-password`, { email });
+      setNotice(response.data?.message || t(
+        'Nếu email thuộc tài khoản đang hoạt động, hướng dẫn đặt lại mật khẩu sẽ được gửi nếu dịch vụ email sẵn sàng.',
+        'If the email belongs to an active account, reset instructions will be sent when email delivery is available.'
+      ));
       setIsSent(true);
     } catch (err: any) {
       setError(
@@ -40,7 +46,7 @@ export const ForgotPassword: React.FC = () => {
         <div className="flex items-center justify-between">
           <Link
             to="/login"
-            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-slate-600 dark:hover:text-slate-400 transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>{t('Đăng nhập', 'Log in')}</span>
@@ -58,7 +64,7 @@ export const ForgotPassword: React.FC = () => {
         {!isSent ? (
           <>
             <div className="text-center space-y-2">
-              <div className="w-12 h-12 bg-blue-50 dark:bg-blue-950/80 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-900/50 rounded-2xl flex items-center justify-center mx-auto">
+              <div className="w-12 h-12 bg-slate-50 dark:bg-slate-950/80 text-slate-600 dark:text-slate-400 border border-slate-100 dark:border-slate-900/50 rounded-2xl flex items-center justify-center mx-auto">
                 <KeyRound className="w-6 h-6" />
               </div>
               <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
@@ -67,7 +73,7 @@ export const ForgotPassword: React.FC = () => {
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs mx-auto">
                 {t('Nhập email đã đăng ký để nhận', 'Enter your registered email to receive a')}{' '}
                 <strong className="text-slate-700 dark:text-slate-300">
-                  {t('mã OTP 4 chữ số', '4-digit OTP code')}
+                  {t('mã OTP 6 chữ số', '6-digit OTP code')}
                 </strong>{' '}
                 {t('khôi phục mật khẩu.', 'to reset your password.')}
               </p>
@@ -94,7 +100,7 @@ export const ForgotPassword: React.FC = () => {
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="student@example.com"
-                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl pl-9 pr-3 py-2.5 font-medium outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all text-xs"
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl pl-9 pr-3 py-2.5 font-medium outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-500 transition-all text-xs"
                   />
                 </div>
               </div>
@@ -102,7 +108,7 @@ export const ForgotPassword: React.FC = () => {
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-2xs hover:shadow-xs transition-all flex items-center justify-center space-x-2 cursor-pointer disabled:opacity-50 mt-2"
+                className="w-full py-2.5 px-4 bg-slate-600 hover:bg-slate-700 text-white font-bold text-xs rounded-xl shadow-2xs hover:shadow-xs transition-all flex items-center justify-center space-x-2 cursor-pointer disabled:opacity-50 mt-2"
               >
                 {loading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -120,19 +126,18 @@ export const ForgotPassword: React.FC = () => {
             
             <div>
               <h3 className="text-xl font-extrabold text-slate-900 dark:text-white">
-                {t('Đã gửi mã OTP!', 'OTP Sent!')}
+                {t('Đã tiếp nhận yêu cầu', 'Request received')}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">
-                {t('Mã xác minh 4 chữ số đã được gửi tới', 'A 4-digit verification code has been sent to')} <br />
-                <span className="font-bold text-slate-800 dark:text-slate-200">{email}</span>
+                {notice}
               </p>
             </div>
 
             <button
               onClick={() => navigate('/reset-password', { state: { email } })}
-              className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-2xs hover:shadow-xs transition-all cursor-pointer mt-2"
+              className="w-full py-2.5 px-4 bg-slate-600 hover:bg-slate-700 text-white font-bold text-xs rounded-xl shadow-2xs hover:shadow-xs transition-all cursor-pointer mt-2"
             >
-              {t('Nhập mã 4 số & Đặt lại mật khẩu', 'Enter 4-digit code & Reset password')}
+              {t('Nhập mã 6 số & Đặt lại mật khẩu', 'Enter 6-digit code & Reset password')}
             </button>
           </div>
         )}
@@ -142,7 +147,7 @@ export const ForgotPassword: React.FC = () => {
           {t('Chưa nhận được mã?', "Didn't receive the code?")}{' '}
           <button
             onClick={() => setIsSent(false)}
-            className="text-blue-600 dark:text-blue-400 font-bold hover:underline ml-1 cursor-pointer bg-transparent border-0 p-0"
+            className="text-slate-600 dark:text-slate-400 font-bold hover:underline ml-1 cursor-pointer bg-transparent border-0 p-0"
           >
             {t('Thử lại', 'Try again')}
           </button>

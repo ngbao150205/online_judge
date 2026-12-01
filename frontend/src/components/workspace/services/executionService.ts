@@ -1,4 +1,7 @@
-const API_BASE = 'http://localhost:5001/api';
+import { API_BASE_URL } from '../../../config/api';
+import { apiFetch } from '../../../services/api';
+import { workspaceText } from './localization';
+const API_BASE = API_BASE_URL;
 
 export interface RunCodeParams {
   problemId?: string;
@@ -7,30 +10,17 @@ export interface RunCodeParams {
   customInput: string;
 }
 
-const getHeaders = (): HeadersInit => {
-  const token = localStorage.getItem('token');
-
-  return {
-    'Content-Type': 'application/json',
-    ...(token
-      ? {
-          Authorization: `Bearer ${token}`,
-        }
-      : {}),
-  };
-};
-
 export const runCode = async ({
   problemId,
   language,
   sourceCode,
   customInput,
 }: RunCodeParams): Promise<string> => {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_BASE}/submissions/run`,
     {
       method: 'POST',
-      headers: getHeaders(),
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         problemId,
         language,
@@ -47,7 +37,7 @@ export const runCode = async ({
   if (!response.ok) {
     throw new Error(
       data?.message ||
-        `Lỗi máy chủ (${response.status})`
+        workspaceText(`Lỗi máy chủ (${response.status})`, `Server error (${response.status})`)
     );
   }
 
@@ -57,7 +47,7 @@ export const runCode = async ({
 
   if (!runId) {
     throw new Error(
-      'Không tìm thấy runId.'
+      workspaceText('Không tìm thấy mã chạy.', 'Run ID was not returned.')
     );
   }
 
@@ -75,11 +65,11 @@ export const runProblem = async ({
   language,
   sourceCode,
 }: RunProblemParams): Promise<string> => {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_BASE}/submissions/run-problem`,
     {
       method: 'POST',
-      headers: getHeaders(),
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         problemId,
         language,
@@ -95,7 +85,7 @@ export const runProblem = async ({
   if (!response.ok) {
     throw new Error(
       data?.message ||
-        `Lỗi máy chủ (${response.status})`
+        workspaceText(`Lỗi máy chủ (${response.status})`, `Server error (${response.status})`)
     );
   }
 
@@ -105,7 +95,7 @@ export const runProblem = async ({
 
   if (!runId) {
     throw new Error(
-      'Không tìm thấy runId.'
+      workspaceText('Không tìm thấy mã chạy.', 'Run ID was not returned.')
     );
   }
 
@@ -115,11 +105,11 @@ export const runProblem = async ({
 export const getRunStatus = async (
   runId: string
 ) => {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_BASE}/submissions/run-status/${runId}`,
     {
       method: 'GET',
-      headers: getHeaders(),
+      headers: { 'Content-Type': 'application/json' },
     }
   );
 

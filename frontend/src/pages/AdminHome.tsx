@@ -1,8 +1,10 @@
+import { API_BASE_URL } from '../config/api';
 import React, { useState, useEffect } from 'react';
 import { 
   Users, 
   BookOpen, 
-  Send, 
+  Send,
+  GitBranch, 
   Server, 
   Activity, 
   AlertTriangle, 
@@ -32,13 +34,32 @@ interface SubmissionFeed {
   result: string;
   cpu: string;
   time: string;
+  createdAt?: string;
 }
+
+const formatVietnamTime = (time: string, createdAt?: string): string => {
+  const source = createdAt || time;
+  if (!source) return '';
+  const parsed = new Date(source);
+  if (Number.isNaN(parsed.getTime())) return time;
+
+  return parsed.toLocaleString('vi-VN', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour12: false,
+  });
+};
 
 interface WorkerNode {
   id: string;
   name: string;
   status: 'IDLE' | 'BUSY' | 'OFFLINE';
-  cpuUsage: number;
+  cpuUsage: number | null;
   ramUsage: string;
 }
 
@@ -71,24 +92,23 @@ export const AdminHome: React.FC = () => {
     waPercent: 0, waCount: 0,
     tlePercent: 0, tleCount: 0,
     cePercent: 0, ceCount: 0,
+    otherPercent: 0, otherCount: 0,
     storageUsedGb: 0,
-    storageTotalGb: 100,
+    storageTotalGb: null as number | null,
   });
 
   // Tải dữ liệu từ Database
   const fetchDashboardData = async (isManualRefresh = false) => {
     if (isManualRefresh) setIsRefreshing(true);
     try {
-      const token = localStorage.getItem('token');
-      const authHeader = { headers: { Authorization: `Bearer ${token}` } };
-      const API_BASE = 'http://localhost:5001/api/admin';
+      const API_BASE = `${API_BASE_URL}/admin`;
 
       const [statsRes, feedRes, workersRes, alertsRes, analyticsRes] = await Promise.allSettled([
-        axios.get(`${API_BASE}/stats`, authHeader),
-        axios.get(`${API_BASE}/submissions/live`, authHeader),
-        axios.get(`${API_BASE}/workers`, authHeader),
-        axios.get(`${API_BASE}/alerts`, authHeader),
-        axios.get(`${API_BASE}/analytics`, authHeader),
+        axios.get(`${API_BASE}/stats`),
+        axios.get(`${API_BASE}/submissions/live`),
+        axios.get(`${API_BASE}/workers`),
+        axios.get(`${API_BASE}/alerts`),
+        axios.get(`${API_BASE}/analytics`),
       ]);
 
       if (statsRes.status === 'fulfilled' && statsRes.value.data) {
@@ -128,14 +148,14 @@ export const AdminHome: React.FC = () => {
   }, []);
 
   return (
-    <div className="space-y-6 text-slate-800 dark:text-slate-100 transition-colors">
+    <div className="w-full bg-[#F5F9FA] dark:bg-[#0B1220] text-slate-900 dark:text-[#F1F5F9] min-h-screen p-6 space-y-6 transition-colors duration-200 font-sans">
       {/* HEADER SECTION */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+          <h1 className="text-xl font-extrabold tracking-tight text-slate-900 dark:text-[#F1F5F9]">
             {t('Bảng Giám Sát Vận Hành Hệ Thống', 'System Monitoring Dashboard')}
           </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+          <p className="text-l text-[#165B72] dark:text-[#65B6C6] mt-0.5">
             {t(
               'Tổng quan về số lượng học viên, bài tập, lộ trình và trạng thái hạ tầng chấm bài',
               'Overview of students, problems, roadmaps, and grading infrastructure status'
@@ -146,10 +166,10 @@ export const AdminHome: React.FC = () => {
           <button
             onClick={() => fetchDashboardData(true)}
             disabled={isRefreshing}
-            className="flex items-center gap-2 px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold rounded-xl shadow-2xs transition-all disabled:opacity-50 cursor-pointer"
+            className="flex items-center gap-2 px-4 py-2 bg-white dark:bg-[#101A2A] border border-[#165B72]/20 dark:border-[#3A6676]/50 hover:border-[#165B72]/50 dark:hover:border-[#65B6C6] hover:bg-[#165B72] hover:text-slate-50 dark:hover:bg-[#165B72] dark:hover:text-white text-[#165B72] dark:text-[#D6E8EE] text-xs font-bold rounded-full shadow-2xs transition-colors disabled:opacity-50 cursor-pointer"
             title={t('Làm mới dữ liệu', 'Refresh data')}
           >
-            <RefreshCw className={`w-3.5 h-3.5 text-slate-500 dark:text-slate-400 ${isRefreshing ? 'animate-spin text-blue-600 dark:text-blue-400' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
             <span>{t('Làm mới', 'Refresh')}</span>
           </button>
         </div>
@@ -159,77 +179,77 @@ export const AdminHome: React.FC = () => {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         
         {/* Card 1: Học viên */}
-        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs flex justify-between items-start transition-colors">
+        <div className="bg-white dark:bg-[#101A2A] p-5 rounded-xl border border-[#165B72]/20 dark:border-[#3A6676]/40 hover:border-[#165B72]/50 dark:hover:border-[#65B6C6] shadow-2xs flex justify-between items-start transition-colors">
           <div>
-            <p className="text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
-              {t('Học sinh / Sinh viên', 'Students')}
+            <p className="text-[11px] font-bold text-slate-500 dark:text-[#A8B5C5] uppercase tracking-wider">
+              {t('Người dùng', 'Users')}
             </p>
-            <h3 className="text-2xl font-black text-slate-900 dark:text-white mt-1.5">
+            <h3 className="text-2xl font-black text-slate-900 dark:text-[#F1F5F9] mt-1.5">
               {loading ? '...' : stats.totalStudents.toLocaleString()}
             </h3>
           </div>
-          <div className="p-2.5 bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 rounded-xl border border-blue-100 dark:border-blue-900/40">
+          <div className="p-2.5 bg-[#165B72]/10 dark:bg-[#165B72]/20 text-[#165B72] dark:text-[#65B6C6] rounded-xl border border-[#165B72]/20 dark:border-[#3A6676]/40">
             <Users className="w-5 h-5" />
           </div>
         </div>
 
         {/* Card 2: Ngân hàng Bài tập */}
-        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs flex justify-between items-start transition-colors">
+        <div className="bg-white dark:bg-[#101A2A] p-5 rounded-xl border border-[#165B72]/20 dark:border-[#3A6676]/40 hover:border-[#165B72]/50 dark:hover:border-[#65B6C6] shadow-2xs flex justify-between items-start transition-colors">
           <div>
-            <p className="text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+            <p className="text-[11px] font-bold text-slate-500 dark:text-[#A8B5C5] uppercase tracking-wider">
               {t('Ngân hàng Bài tập', 'Problems Bank')}
             </p>
-            <h3 className="text-2xl font-black text-slate-900 dark:text-white mt-1.5">
+            <h3 className="text-2xl font-black text-slate-900 dark:text-[#F1F5F9] mt-1.5">
               {loading ? '...' : stats.totalProblems.toLocaleString()}
             </h3>
           </div>
-          <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 rounded-xl border border-emerald-100 dark:border-emerald-900/40">
+          <div className="p-2.5 bg-emerald-500/15 dark:bg-emerald-400/15 text-[#219675] dark:text-[#55C39A] rounded-xl border border-[#219675]/30 dark:border-[#55C39A]/30">
             <BookOpen className="w-5 h-5" />
           </div>
         </div>
 
         {/* Card 3: Lộ trình Học tập */}
-        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs flex justify-between items-start transition-colors">
+        <div className="bg-white dark:bg-[#101A2A] p-5 rounded-xl border border-[#165B72]/20 dark:border-[#3A6676]/40 hover:border-[#165B72]/50 dark:hover:border-[#65B6C6] shadow-2xs flex justify-between items-start transition-colors">
           <div>
-            <p className="text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+            <p className="text-[11px] font-bold text-slate-500 dark:text-[#A8B5C5] uppercase tracking-wider">
               {t('Lộ trình Học tập', 'Learning Roadmaps')}
             </p>
-            <h3 className="text-2xl font-black text-slate-900 dark:text-white mt-1.5">
+            <h3 className="text-2xl font-black text-slate-900 dark:text-[#F1F5F9] mt-1.5">
               {loading ? '...' : stats.totalRoadmaps.toLocaleString()}
             </h3>
           </div>
-          <div className="p-2.5 bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 rounded-xl border border-purple-100 dark:border-purple-900/40">
-            <Route className="w-5 h-5" />
+          <div className="p-2.5 bg-[#165B72]/10 dark:bg-[#165B72]/20 text-[#165B72] dark:text-[#65B6C6] rounded-xl border border-[#165B72]/20 dark:border-[#3A6676]/40">
+            <GitBranch className="w-5 h-5" />
           </div>
         </div>
 
         {/* Card 4: Lượt nộp hôm nay */}
-        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs flex justify-between items-start transition-colors">
+        <div className="bg-white dark:bg-[#101A2A] p-5 rounded-xl border border-[#165B72]/20 dark:border-[#3A6676]/40 hover:border-[#165B72]/50 dark:hover:border-[#65B6C6] shadow-2xs flex justify-between items-start transition-colors">
           <div>
-            <p className="text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+            <p className="text-[11px] font-bold text-slate-500 dark:text-[#A8B5C5] uppercase tracking-wider">
               {t('Lượt nộp hôm nay', 'Submissions Today')}
             </p>
-            <h3 className="text-2xl font-black text-slate-900 dark:text-white mt-1.5">
+            <h3 className="text-2xl font-black text-slate-900 dark:text-[#F1F5F9] mt-1.5">
               {loading ? '...' : stats.submissionsToday.toLocaleString()}
             </h3>
           </div>
-          <div className="p-2.5 bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 rounded-xl border border-amber-100 dark:border-amber-900/40">
+          <div className="p-2.5 bg-amber-500/15 dark:bg-amber-400/15 text-[#E5A93B] dark:text-[#F0BE56] rounded-xl border border-amber-500/35 dark:border-amber-400/30">
             <Send className="w-5 h-5" />
           </div>
         </div>
 
         {/* Card 5: Worker Nodes */}
-        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs flex justify-between items-start transition-colors">
+        <div className="bg-white dark:bg-[#101A2A] p-5 rounded-xl border border-[#165B72]/20 dark:border-[#3A6676]/40 hover:border-[#165B72]/50 dark:hover:border-[#65B6C6] shadow-2xs flex justify-between items-start transition-colors">
           <div>
-            <p className="text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+            <p className="text-[11px] font-bold text-slate-500 dark:text-[#A8B5C5] uppercase tracking-wider">
               {t('Cụm Workers', 'Worker Cluster')}
             </p>
-            <h3 className="text-2xl font-black text-slate-900 dark:text-white mt-1.5">
+            <h3 className="text-2xl font-black text-slate-900 dark:text-[#F1F5F9] mt-1.5">
               {loading ? '...' : `${stats.activeWorkers} / ${stats.totalWorkers}`}{' '}
-              <span className="text-xs font-normal text-slate-400 dark:text-slate-500">Nodes</span>
+              <span className="text-xs font-normal text-slate-500 dark:text-[#A8B5C5]">Nodes</span>
             </h3>
           </div>
-          <div className="p-2.5 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 rounded-xl border border-indigo-100 dark:border-indigo-900/40">
+          <div className="p-2.5 bg-[#165B72]/10 dark:bg-[#165B72]/20 text-[#165B72] dark:text-[#65B6C6] rounded-xl border border-[#165B72]/20 dark:border-[#3A6676]/40">
             <Server className="w-5 h-5" />
           </div>
         </div>
@@ -240,10 +260,10 @@ export const AdminHome: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         
         {/* Lượt Nộp Bài Mới Nhất */}
-        <div className="lg:col-span-2 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-2xs space-y-4 transition-colors">
-          <div className="flex justify-between items-center border-b border-slate-100 dark:border-slate-800 pb-3">
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <Activity className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+        <div className="lg:col-span-2 bg-white dark:bg-[#101A2A] rounded-xl border border-[#165B72]/20 dark:border-[#3A6676]/40 p-5 shadow-2xs space-y-4 transition-colors">
+          <div className="flex justify-between items-center border-b border-[#165B72]/20 dark:border-[#3A6676]/40 pb-3">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-[#F1F5F9] flex items-center gap-2">
+              <Activity className="w-4 h-4 text-[#165B72] dark:text-[#65B6C6]" />
               <span>{t('Lượt Nộp Bài Mới Nhất', 'Live Submissions Feed')}</span>
             </h2>
           </div>
@@ -251,41 +271,41 @@ export const AdminHome: React.FC = () => {
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
-                <tr className="bg-slate-50 dark:bg-slate-950 text-slate-400 dark:text-slate-500 font-bold uppercase text-[10px]">
-                  <th className="p-2.5 rounded-l-lg">{t('ID Nộp', 'Sub ID')}</th>
+                <tr className="bg-[#F5F9FA] dark:bg-[#0B1220] text-slate-500 dark:text-[#A8B5C5] font-bold uppercase text-[10px]">
                   <th className="p-2.5">{t('Thực hiện bởi', 'User')}</th>
                   <th className="p-2.5">{t('Mã bài', 'Problem')}</th>
                   <th className="p-2.5">{t('Ngôn ngữ', 'Language')}</th>
                   <th className="p-2.5">{t('Kết quả', 'Result')}</th>
-                  <th className="p-2.5">CPU</th>
+                  <th className="p-2.5">{t('Thời gian chạy', 'Wall time')}</th>
                   <th className="p-2.5 rounded-r-lg">{t('Thời gian', 'Time')}</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium text-slate-700 dark:text-slate-300">
+              <tbody className="divide-y divide-[#165B72]/15 dark:divide-[#3A6676]/30 font-medium text-slate-700 dark:text-[#D6E8EE]">
                 {liveFeed.length > 0 ? (
                   liveFeed.map((sub, i) => (
-                    <tr key={sub.id || i} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
-                      <td className="p-2.5 text-slate-400 dark:text-slate-500 font-mono text-[11px]">{sub.id}</td>
-                      <td className="p-2.5 font-bold text-slate-900 dark:text-slate-100">{sub.user}</td>
-                      <td className="p-2.5 text-blue-600 dark:text-blue-400 font-semibold">{sub.problem}</td>
-                      <td className="p-2.5 text-slate-500 dark:text-slate-400">{sub.lang}</td>
+                    <tr key={sub.id || i} className="hover:bg-[#F5F9FA] dark:hover:bg-[#165B72]/10 transition-colors">
+                      <td className="p-2.5 font-bold text-slate-900 dark:text-[#F1F5F9]">{sub.user}</td>
+                      <td className="p-2.5 text-[#165B72] dark:text-[#65B6C6] font-semibold">{sub.problem}</td>
+                      <td className="p-2.5 text-slate-500 dark:text-[#A8B5C5]">{sub.lang}</td>
                       <td className="p-2.5">
-                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold inline-block ${
-                          sub.result === 'ACCEPTED' ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border border-emerald-200/60 dark:border-emerald-900/50' :
-                          sub.result === 'WRONG ANSWER' ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400 border border-rose-200/60 dark:border-rose-900/50' :
-                          sub.result === 'TIME LIMIT' ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 border border-amber-200/60 dark:border-amber-900/50' : 
-                          'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold inline-block ${
+                          sub.result === 'ACCEPTED' ? 'bg-emerald-500/15 dark:bg-emerald-400/15 text-[#219675] dark:text-[#55C39A] border border-emerald-500/30 dark:border-emerald-400/40' :
+                          sub.result === 'WRONG_ANSWER' ? 'bg-rose-500/15 dark:bg-rose-400/15 text-rose-700 dark:text-rose-300 border border-rose-500/35 dark:border-rose-400/40' :
+                          sub.result === 'TIME_LIMIT_EXCEEDED' ? 'bg-amber-500/15 dark:bg-amber-400/15 text-amber-900 dark:text-amber-200 border border-amber-500/35 dark:border-amber-400/40' :
+                          'bg-[#165B72]/10 dark:bg-[#165B72]/20 text-slate-700 dark:text-[#D6E8EE] border border-[#165B72]/20 dark:border-[#3A6676]/40'
                         }`}>
                           {sub.result}
                         </span>
                       </td>
                       <td className="p-2.5 font-mono text-[11px]">{sub.cpu}</td>
-                      <td className="p-2.5 text-slate-400 dark:text-slate-500 font-mono text-[11px]">{sub.time}</td>
+                      <td className="p-2.5 text-slate-500 dark:text-[#A8B5C5] font-mono text-[11px] whitespace-nowrap">
+                        {formatVietnamTime(sub.time, sub.createdAt)}
+                      </td>
                     </tr>
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={7} className="p-6 text-center text-slate-400 dark:text-slate-500">
+                    <td colSpan={7} className="p-6 text-center text-slate-500 dark:text-[#A8B5C5]">
                       {loading ? t('Đang tải dữ liệu...', 'Loading data...') : t('Chưa có lượt nộp bài mới.', 'No new submissions.')}
                     </td>
                   </tr>
@@ -296,61 +316,65 @@ export const AdminHome: React.FC = () => {
         </div>
 
         {/* Phân Bổ Kết Quả Chấm Bài */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-2xs space-y-4 transition-colors">
-          <h2 className="text-sm font-bold text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-3 flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+        <div className="bg-white dark:bg-[#101A2A] rounded-xl border border-[#165B72]/20 dark:border-[#3A6676]/40 p-5 shadow-2xs space-y-4 transition-colors">
+          <h2 className="text-sm font-bold text-slate-900 dark:text-[#F1F5F9] border-b border-[#165B72]/20 dark:border-[#3A6676]/40 pb-3 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-[#219675] dark:text-[#55C39A]" />
             <span>{t('Phân Bổ Kết Quả Chấm Bài', 'Grading Result Distribution')}</span>
           </h2>
 
           <div className="space-y-3.5">
             <div>
               <div className="flex justify-between text-xs font-bold mb-1">
-                <span className="text-emerald-600 dark:text-emerald-400">Accepted (AC)</span>
-                <span className="text-slate-700 dark:text-slate-300">{resultBreakdown.acPercent}% ({resultBreakdown.acCount})</span>
+                <span className="text-[#219675] dark:text-[#55C39A]">Accepted</span>
+                <span className="text-slate-900 dark:text-[#F1F5F9]">{resultBreakdown.acPercent}% ({resultBreakdown.acCount})</span>
               </div>
-              <div className="w-full bg-slate-100 dark:bg-slate-800 h-2 rounded-full overflow-hidden">
-                <div className="bg-emerald-500 h-full rounded-full transition-all duration-500" style={{ width: `${resultBreakdown.acPercent}%` }}></div>
+              <div className="w-full bg-[#F5F9FA] dark:bg-[#0B1220] border border-[#165B72]/10 dark:border-[#3A6676]/30 h-2 rounded-full overflow-hidden">
+                <div className="bg-[#219675] dark:bg-[#55C39A] h-full rounded-full transition-all duration-500" style={{ width: `${resultBreakdown.acPercent}%` }}></div>
               </div>
             </div>
 
             <div>
               <div className="flex justify-between text-xs font-bold mb-1">
-                <span className="text-rose-600 dark:text-rose-400">Wrong Answer (WA)</span>
-                <span className="text-slate-700 dark:text-slate-300">{resultBreakdown.waPercent}% ({resultBreakdown.waCount})</span>
+                <span className="text-rose-600 dark:text-rose-400">Wrong Answer</span>
+                <span className="text-slate-900 dark:text-[#F1F5F9]">{resultBreakdown.waPercent}% ({resultBreakdown.waCount})</span>
               </div>
-              <div className="w-full bg-slate-100 dark:bg-slate-800 h-2 rounded-full overflow-hidden">
+              <div className="w-full bg-[#F5F9FA] dark:bg-[#0B1220] border border-[#165B72]/10 dark:border-[#3A6676]/30 h-2 rounded-full overflow-hidden">
                 <div className="bg-rose-500 h-full rounded-full transition-all duration-500" style={{ width: `${resultBreakdown.waPercent}%` }}></div>
               </div>
             </div>
 
             <div>
               <div className="flex justify-between text-xs font-bold mb-1">
-                <span className="text-amber-600 dark:text-amber-400">Time Limit Exceeded (TLE)</span>
-                <span className="text-slate-700 dark:text-slate-300">{resultBreakdown.tlePercent}% ({resultBreakdown.tleCount})</span>
+                <span className="text-[#E5A93B] dark:text-[#F0BE56]">Time Limit Exceeded</span>
+                <span className="text-slate-900 dark:text-[#F1F5F9]">{resultBreakdown.tlePercent}% ({resultBreakdown.tleCount})</span>
               </div>
-              <div className="w-full bg-slate-100 dark:bg-slate-800 h-2 rounded-full overflow-hidden">
-                <div className="bg-amber-500 h-full rounded-full transition-all duration-500" style={{ width: `${resultBreakdown.tlePercent}%` }}></div>
+              <div className="w-full bg-[#F5F9FA] dark:bg-[#0B1220] border border-[#165B72]/10 dark:border-[#3A6676]/30 h-2 rounded-full overflow-hidden">
+                <div className="bg-[#E5A93B] dark:bg-[#F0BE56] h-full rounded-full transition-all duration-500" style={{ width: `${resultBreakdown.tlePercent}%` }}></div>
               </div>
             </div>
 
             <div>
               <div className="flex justify-between text-xs font-bold mb-1">
-                <span className="text-slate-500 dark:text-slate-400">Compile Error (CE)</span>
-                <span className="text-slate-700 dark:text-slate-300">{resultBreakdown.cePercent}% ({resultBreakdown.ceCount})</span>
+                <span className="text-slate-500 dark:text-[#A8B5C5]">Compile Error</span>
+                <span className="text-slate-900 dark:text-[#F1F5F9]">{resultBreakdown.cePercent}% ({resultBreakdown.ceCount})</span>
               </div>
-              <div className="w-full bg-slate-100 dark:bg-slate-800 h-2 rounded-full overflow-hidden">
+              <div className="w-full bg-[#F5F9FA] dark:bg-[#0B1220] border border-[#165B72]/10 dark:border-[#3A6676]/30 h-2 rounded-full overflow-hidden">
                 <div className="bg-slate-400 dark:bg-slate-500 h-full rounded-full transition-all duration-500" style={{ width: `${resultBreakdown.cePercent}%` }}></div>
               </div>
             </div>
           </div>
 
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 flex justify-between items-center">
-            <span className="flex items-center gap-1.5">
-              <Database className="w-3.5 h-3.5 text-slate-400" /> {t('Dung lượng Testcases:', 'Testcase Storage:')}
-            </span>
-            <span className="font-bold text-slate-800 dark:text-slate-200">
-              {resultBreakdown.storageUsedGb} GB / {resultBreakdown.storageTotalGb} GB
-            </span>
+          <div className="space-y-1">
+            <div className="flex justify-between text-xs font-bold">
+              <span className="text-[#165B72] dark:text-[#65B6C6]">{t('Lỗi khác (RE / MLE / hệ thống)', 'Other results (RE / MLE / system)')}</span>
+              <span className="text-slate-900 dark:text-[#F1F5F9]">{resultBreakdown.otherPercent}% ({resultBreakdown.otherCount})</span>
+            </div>
+            <div className="w-full bg-[#F5F9FA] dark:bg-[#0B1220] border border-[#165B72]/10 dark:border-[#3A6676]/30 h-2 rounded-full overflow-hidden">
+              <div className="bg-[#165B72] dark:bg-[#65B6C6] h-full rounded-full transition-all duration-500" style={{ width: `${resultBreakdown.otherPercent}%` }} />
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-[#165B72]/20 dark:border-[#3A6676]/40 text-xs text-slate-500 dark:text-[#A8B5C5] flex justify-between items-center">
           </div>
         </div>
 
@@ -360,31 +384,31 @@ export const AdminHome: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         
         {/* Workers Status */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-2xs space-y-4 transition-colors">
-          <div className="flex justify-between items-center border-b border-slate-100 dark:border-slate-800 pb-3">
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <Server className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+        <div className="bg-white dark:bg-[#101A2A] rounded-xl border border-[#165B72]/20 dark:border-[#3A6676]/40 p-5 shadow-2xs space-y-4 transition-colors">
+          <div className="flex justify-between items-center border-b border-[#165B72]/20 dark:border-[#3A6676]/40 pb-3">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-[#F1F5F9] flex items-center gap-2">
+              <Server className="w-4 h-4 text-[#165B72] dark:text-[#65B6C6]" />
               <span>{t('Trạng Thái Sandbox Worker Nodes', 'Sandbox Worker Nodes Status')}</span>
             </h2>
-            <span className="text-xs text-emerald-700 dark:text-emerald-400 font-bold bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-0.5 rounded-full border border-emerald-200/60 dark:border-emerald-900/50">
+            <span className="text-xs text-[#219675] dark:text-[#55C39A] font-bold bg-emerald-500/15 dark:bg-emerald-400/15 px-2.5 py-0.5 rounded-full border border-emerald-500/30 dark:border-emerald-400/40">
               {workers.filter(w => w.status !== 'OFFLINE').length} Active
             </span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {workers.map((node) => (
-              <div key={node.id} className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs space-y-2 transition-colors">
+              <div key={node.id} className="p-3.5 bg-[#F5F9FA] dark:bg-[#0B1220] border border-[#165B72]/20 dark:border-[#3A6676]/40 hover:border-[#165B72]/50 dark:hover:border-[#65B6C6] rounded-lg text-xs space-y-2 transition-colors">
                 <div className="flex justify-between items-center font-bold">
-                  <span className="text-slate-900 dark:text-slate-100">{node.name}</span>
+                  <span className="text-slate-900 dark:text-[#F1F5F9]">{node.name}</span>
                   <span className={`text-[11px] flex items-center gap-1 font-semibold ${
-                    node.status === 'IDLE' ? 'text-emerald-600 dark:text-emerald-400' : 
-                    node.status === 'BUSY' ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400 dark:text-slate-500'
+                    node.status === 'IDLE' ? 'text-[#219675] dark:text-[#55C39A]' : 
+                    node.status === 'BUSY' ? 'text-[#165B72] dark:text-[#65B6C6]' : 'text-slate-400 dark:text-[#A8B5C5]/60'
                   }`}>
                     <span className="text-xs">●</span> {node.status}
                   </span>
                 </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 flex justify-between font-mono pt-1 border-t border-slate-200/60 dark:border-slate-800/80">
-                  <span>{t('Tải CPU', 'CPU Load')}: {node.cpuUsage}%</span>
+                <div className="text-[11px] text-slate-500 dark:text-[#A8B5C5] flex justify-between font-mono pt-1 border-t border-[#165B72]/15 dark:border-[#3A6676]/30">
+                  <span>{t('Tải CPU', 'CPU Load')}: {node.cpuUsage === null ? t('Chưa đo', 'Unavailable') : `${node.cpuUsage}%`}</span>
                   <span>RAM: {node.ramUsage}</span>
                 </div>
               </div>
@@ -393,9 +417,9 @@ export const AdminHome: React.FC = () => {
         </div>
 
         {/* Operational Alerts */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-2xs space-y-4 transition-colors">
-          <h2 className="text-sm font-bold text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-3 flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-amber-500" />
+        <div className="bg-white dark:bg-[#101A2A] rounded-xl border border-[#165B72]/20 dark:border-[#3A6676]/40 p-5 shadow-2xs space-y-4 transition-colors">
+          <h2 className="text-sm font-bold text-slate-900 dark:text-[#F1F5F9] border-b border-[#165B72]/20 dark:border-[#3A6676]/40 pb-3 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-[#E5A93B] dark:text-[#F0BE56]" />
             <span>{t('Cảnh Báo Vận Hành Hệ Thống', 'System Operational Alerts')}</span>
           </h2>
 
@@ -408,18 +432,18 @@ export const AdminHome: React.FC = () => {
                 return (
                   <div
                     key={item.id}
-                    className={`p-3 rounded-xl flex items-start gap-2.5 border transition-colors ${
+                    className={`p-3 rounded-lg flex items-start gap-2.5 border transition-colors ${
                       isDanger
-                        ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900/50 text-rose-800 dark:text-rose-300'
+                        ? 'bg-rose-500/10 dark:bg-rose-400/10 border-rose-500/35 dark:border-rose-400/40 text-rose-800 dark:text-rose-200'
                         : isWarning
-                        ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900/50 text-amber-800 dark:text-amber-300'
-                        : 'bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-900/50 text-blue-800 dark:text-blue-300'
+                        ? 'bg-amber-500/10 dark:bg-amber-400/10 border-amber-500/35 dark:border-amber-400/40 text-amber-900 dark:text-amber-200'
+                        : 'bg-[#165B72]/10 dark:bg-[#165B72]/20 border-[#165B72]/25 dark:border-[#3A6676]/50 text-[#165B72] dark:text-[#D6E8EE]'
                     }`}
                   >
                     {isDanger || isWarning ? (
-                      <AlertTriangle className={`w-4 h-4 mt-0.5 shrink-0 ${isDanger ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400'}`} />
+                      <AlertTriangle className={`w-4 h-4 mt-0.5 shrink-0 ${isDanger ? 'text-rose-600 dark:text-rose-400' : 'text-[#E5A93B] dark:text-[#F0BE56]'}`} />
                     ) : (
-                      <Info className="w-4 h-4 text-blue-600 dark:text-blue-400 mt-0.5 shrink-0" />
+                      <Info className="w-4 h-4 text-[#165B72] dark:text-[#65B6C6] mt-0.5 shrink-0" />
                     )}
                     <div>
                       <span className="font-bold">{item.title}:</span> {item.message}
@@ -428,7 +452,7 @@ export const AdminHome: React.FC = () => {
                 );
               })
             ) : (
-              <p className="text-slate-400 dark:text-slate-500 text-center py-6">
+              <p className="text-slate-500 dark:text-[#A8B5C5] text-center py-6">
                 {t('Không có cảnh báo vận hành nào.', 'No operational alerts.')}
               </p>
             )}

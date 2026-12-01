@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 420" fill="none">
+  <defs>
+    <linearGradient id="background" x1="50" y1="20" x2="760" y2="420" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#111827"/>
+      <stop offset="1" stop-color="#020617"/>
+    </linearGradient>
+    <linearGradient id="glow" x1="120" y1="45" x2="700" y2="350" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#334155" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#0f172a" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="shadow" x="0" y="0" width="800" height="420" filterUnits="userSpaceOnUse">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+  </defs>
+  <rect width="800" height="420" rx="30" fill="url(#background)"/>
+  <ellipse cx="560" cy="90" rx="260" ry="150" fill="#1e293b" fill-opacity=".42" filter="url(#shadow)"/>
+  <rect x="1" y="1" width="798" height="418" rx="29" stroke="#94a3b8" stroke-opacity=".22"/>
+  <path d="M32 82H768" stroke="#475569" stroke-opacity=".35"/>
+  <circle cx="42" cy="43" r="5" fill="#64748b"/>
+  <circle cx="62" cy="43" r="5" fill="#64748b" fill-opacity=".7"/>
+  <circle cx="82" cy="43" r="5" fill="#64748b" fill-opacity=".45"/>
+  <text x="38" y="125" fill="#94a3b8" font-family="monospace" font-size="16">01</text>
+  <text x="38" y="163" fill="#94a3b8" font-family="monospace" font-size="16">02</text>
+  <text x="38" y="201" fill="#94a3b8" font-family="monospace" font-size="16">03</text>
+  <text x="38" y="239" fill="#94a3b8" font-family="monospace" font-size="16">04</text>
+  <text x="38" y="277" fill="#94a3b8" font-family="monospace" font-size="16">05</text>
+  <text x="38" y="315" fill="#94a3b8" font-family="monospace" font-size="16">06</text>
+  <text x="38" y="353" fill="#94a3b8" font-family="monospace" font-size="16">07</text>
+  <g font-family="monospace" font-size="18" font-weight="600">
+    <text x="82" y="125"><tspan fill="#c084fc">function</tspan><tspan fill="#e2e8f0"> evaluateSubmission(source, tests) {</tspan></text>
+    <text x="82" y="163"><tspan fill="#64748b">  </tspan><tspan fill="#c084fc">const</tspan><tspan fill="#e2e8f0"> result = </tspan><tspan fill="#38bdf8">compile</tspan><tspan fill="#e2e8f0">(source);</tspan></text>
+    <text x="82" y="201"><tspan fill="#64748b">  </tspan><tspan fill="#c084fc">if</tspan><tspan fill="#e2e8f0"> (!result.ok) </tspan><tspan fill="#c084fc">return</tspan><tspan fill="#e2e8f0"> result.error;</tspan></text>
+    <text x="82" y="239"><tspan fill="#64748b">  </tspan><tspan fill="#c084fc">for</tspan><tspan fill="#e2e8f0"> (</tspan><tspan fill="#fb923c">const</tspan><tspan fill="#e2e8f0"> test </tspan><tspan fill="#c084fc">of</tspan><tspan fill="#e2e8f0"> tests) {</tspan></text>
+    <text x="82" y="277"><tspan fill="#64748b">    </tspan><tspan fill="#c084fc">const</tspan><tspan fill="#e2e8f0"> output = </tspan><tspan fill="#38bdf8">run</tspan><tspan fill="#e2e8f0">(source, test.input);</tspan></text>
+    <text x="82" y="315"><tspan fill="#64748b">    </tspan><tspan fill="#c084fc">if</tspan><tspan fill="#e2e8f0"> (output !== test.expected) </tspan><tspan fill="#c084fc">return</tspan><tspan fill="#e2e8f0"> </tspan><tspan fill="#facc15">'WRONG_ANSWER'</tspan><tspan fill="#e2e8f0">;</tspan></text>
+    <text x="82" y="353"><tspan fill="#64748b">  }</tspan><tspan fill="#e2e8f0"> </tspan><tspan fill="#c084fc">return</tspan><tspan fill="#e2e8f0"> </tspan><tspan fill="#4ade80">'ACCEPTED'</tspan><tspan fill="#e2e8f0">;</tspan></text>
+  </g>
+  <rect x="0" y="0" width="800" height="420" rx="30" fill="url(#glow)"/>
+</svg>
