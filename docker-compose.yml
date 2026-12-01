@@ -71,6 +71,8 @@ services:
     build:
       context: ./backend
       target: runtime
+      secrets:
+        - prisma_ca
     init: true
     restart: unless-stopped
     environment: *backend-environment
@@ -139,3 +141,7 @@ volumes:
   postgres_data:
     name: ${POSTGRES_VOLUME_NAME:-judge-system-monorepo_postgres_data}
   redis_data:
+
+secrets:
+  prisma_ca:
+    file: ${PRISMA_CA_FILE:-docker/empty-ca.crt}

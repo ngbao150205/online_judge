@@ -1,10 +1,9 @@
 import prisma from '../../config/db.js';
 import { AppError } from '../../errors/app-error.js';
 
-const pageSize = 10;
-
-export async function getPlaygroundHistoryService(userId: string, requestedPage = 1) {
+export async function getPlaygroundHistoryService(userId: string, requestedPage = 1, requestedPageSize = 10) {
   const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? Math.min(requestedPage, 1000000) : 1;
+  const pageSize = Number.isSafeInteger(requestedPageSize) && requestedPageSize > 0 ? Math.min(requestedPageSize, 50) : 10;
   const where = { userId };
   const [total, runs] = await prisma.$transaction([
     prisma.playgroundRun.count({ where }),
