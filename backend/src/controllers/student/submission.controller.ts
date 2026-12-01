@@ -12,7 +12,11 @@ export async function submitCode(req: ControllerRequest<ExecutionInput>, res: Re
 }
 
 export async function getMySubmissions(req: ControllerRequest, res: Response): Promise<void> {
-  const result = await getSubmissionHistoryService(currentUserId(req), Number(req.query.page ?? 1));
+  const result = await getSubmissionHistoryService(
+    currentUserId(req),
+    Number(req.query.page ?? 1),
+    Number(req.query.limit ?? 10),
+  );
   sendSuccess(res, result);
 }
 

@@ -10,6 +10,8 @@ Máy mới tạo `.env` một lần:
 node docker/setup-env.mjs
 ```
 
+Nếu Docker build báo lỗi TLS khi Prisma tải `schema-engine` (`unable to verify the first certificate`), mạng của máy có thể dùng CA/proxy riêng mà Linux builder chưa tin cậy. Xuất **CA certificate công khai** (PEM, không phải private key) vào một file local, ví dụ `.local/certs/company-root-ca.pem`, rồi đặt `PRISMA_CA_FILE=.local/certs/company-root-ca.pem` trong `.env` và build lại. Compose truyền file đó bằng BuildKit secret chỉ trong bước `prisma generate`; nội dung không được ghi vào image. Không tắt xác minh TLS. Mạng thông thường có thể để giá trị mặc định `docker/empty-ca.crt`.
+
 Nếu `backend/.env` đã có AWS credentials và hai queue URL thật, chuyển cấu hình đó sang `.env` root:
 
 ```sh

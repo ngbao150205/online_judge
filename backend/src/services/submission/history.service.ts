@@ -1,8 +1,8 @@
 import { TestcaseStatus } from '@prisma/client';
 import prisma from '../../config/db.js';
-export async function getSubmissionHistoryService(userId: string, requestedPage = 1) {
+export async function getSubmissionHistoryService(userId: string, requestedPage = 1, requestedPageSize = 10) {
     const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? Math.min(requestedPage, 1000000) : 1;
-    const pageSize = 10;
+    const pageSize = Number.isSafeInteger(requestedPageSize) && requestedPageSize > 0 ? Math.min(requestedPageSize, 50) : 10;
     const where = { userId };
     const [total, submissions] = await prisma.$transaction([
         prisma.submission.count({ where }),
