@@ -9,7 +9,6 @@ import (
 
 	"kltn-worker/internal/matcher"
 	"kltn-worker/internal/model"
-	"kltn-worker/internal/result"
 	"kltn-worker/internal/router"
 )
 
@@ -28,6 +27,10 @@ type Queue interface {
 	) error
 }
 
+type ResultPublisher interface {
+	Publish(context.Context, model.ResultMessage) error
+}
+
 type Coordinator struct {
 	OnState func(string)
 
@@ -37,7 +40,7 @@ type Coordinator struct {
 
 	Matcher matcher.Matcher
 
-	ResultPublisher result.Publisher
+	ResultPublisher ResultPublisher
 }
 
 func (c Coordinator) Start(ctx context.Context) {
@@ -104,11 +107,13 @@ func (c Coordinator) Start(ctx context.Context) {
 							Error: err.Error(),
 						}
 
+					ackCtx, cancelAck := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 					if publishErr :=
 						c.ResultPublisher.Publish(
-							ctx,
+							ackCtx,
 							resultMessage,
 						); publishErr != nil {
+						cancelAck()
 
 						log.Printf(
 							"publish unsupported language failed submission=%s error=%v",
@@ -120,9 +125,10 @@ func (c Coordinator) Start(ctx context.Context) {
 					}
 
 					_ = c.Queue.Delete(
-						ctx,
+						ackCtx,
 						receipt,
 					)
+					cancelAck()
 
 					continue
 
@@ -256,11 +262,13 @@ func (c Coordinator) Start(ctx context.Context) {
 					MemoryUsed:    result.MemoryUsed, CPUTime: result.CPUTime, CompileTime: result.CompileTime,
 				}
 
+			ackCtx, cancelAck := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 			if err :=
 				c.ResultPublisher.Publish(
-					ctx,
+					ackCtx,
 					resultMessage,
 				); err != nil {
+				cancelAck()
 
 				log.Println(
 					"publish result failed:",
@@ -276,7 +284,7 @@ func (c Coordinator) Start(ctx context.Context) {
 
 			if err :=
 				c.Queue.Delete(
-					ctx,
+					ackCtx,
 					receipt,
 				); err != nil {
 
@@ -286,6 +294,7 @@ func (c Coordinator) Start(ctx context.Context) {
 				)
 
 			}
+			cancelAck()
 
 		}
 

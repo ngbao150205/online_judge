@@ -25,8 +25,9 @@ func (q SQSQueue) Receive(ctx context.Context) (*model.Job, *string, error) {
 			QueueUrl:            aws.String(q.QueueURL),
 			MaxNumberOfMessages: 1,
 			WaitTimeSeconds:     20,
-			// Covers the API's 60s execution limit plus compilation/container setup.
-			VisibilityTimeout: 120,
+			// Covers the 60s execution limit, compilation, Docker setup and result publish.
+			// Must exceed the worker's 240s graceful stop window.
+			VisibilityTimeout: 300,
 			MessageSystemAttributeNames: []types.MessageSystemAttributeName{
 				types.MessageSystemAttributeNameApproximateReceiveCount,
 			},

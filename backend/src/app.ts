@@ -29,11 +29,27 @@ export function createApp() {
 
   app.get('/health', async (_req, res) => {
     try {
-      await Promise.all([prisma.$queryRaw`SELECT 1`, redisClient.ping()]);
-      res.json({ status: 'ok' });
-    } catch {
-      res.status(503).json({ status: 'unavailable' });
+      await prisma.$queryRaw`SELECT 1`;
+    } catch (error) {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String(error.code)
+          : 'UNKNOWN';
+      console.error('[Health] Database failed:', code);
+      return res.status(503).json({ status: 'unavailable' });
     }
+
+    try {
+      await redisClient.ping();
+    } catch (error) {
+      console.error(
+        '[Health] Redis failed:',
+        error instanceof Error ? error.name : 'UnknownError',
+      );
+      return res.status(503).json({ status: 'unavailable' });
+    }
+
+    return res.json({ status: 'ok' });
   });
 
   // Route groups and access rules are composed in routes/index.ts.
