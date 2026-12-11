@@ -158,23 +158,10 @@ export const Leaderboard: React.FC = () => {
 
     return (
 
-      <div className="
-        py-20
-        flex
-        flex-col
-        items-center
-        justify-center
-        gap-3
-        text-slate-500
-      ">
+      <div className="flex flex-col items-center justify-center gap-3 py-20 text-slate-500 dark:text-[#A8B5C5]">
 
         <Loader2
-          className="
-          w-8
-          h-8
-          animate-spin
-          text-blue-600
-          "
+          className="h-8 w-8 animate-spin text-[#165B72] dark:text-[#65B6C6]"
         />
 
         <span className="text-xs font-bold">
@@ -198,19 +185,7 @@ export const Leaderboard: React.FC = () => {
 
     return (
 
-      <div className="
-        max-w-md
-        mx-auto
-        mt-10
-        p-5
-        rounded-xl
-        bg-rose-50
-        border
-        border-rose-200
-        text-rose-700
-        flex
-        gap-3
-      ">
+      <div role="alert" className="mx-auto mt-10 flex max-w-md gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-5 text-rose-800 dark:border-rose-400/40 dark:text-rose-200">
 
         <AlertCircle/>
 
@@ -251,8 +226,12 @@ export const Leaderboard: React.FC = () => {
         className={`
           ${size}
           rounded-full
-          bg-blue-100
-          text-blue-700
+          border border-[#165B72]/20
+          bg-[#165B72]/5
+          text-[#165B72]
+          dark:border-[#3A6676]/40
+          dark:bg-[#165B72]/15
+          dark:text-[#D6E8EE]
           flex
           items-center
           justify-center
@@ -290,38 +269,10 @@ export const Leaderboard: React.FC = () => {
     return (
 
       <div
-        className={`
-        bg-white
-        dark:bg-slate-900
-        border
-        rounded-2xl
-        p-5
-        flex
-        flex-col
-        items-center
-        text-center
-        relative
-        ${
-          rank===1
-          ?
-          'border-amber-400'
-          :
-          'border-slate-200'
-        }
-        `}
+        className={`relative flex flex-col items-center rounded-xl border bg-white p-5 text-center shadow-2xs transition-colors dark:bg-[#101A2A] ${rank === 1 ? 'border-amber-500/45 dark:border-amber-400/40' : 'border-[#165B72]/20 dark:border-[#3A6676]/40'}`}
       >
 
-        <div className="
-          absolute
-          -top-3
-          px-3
-          py-1
-          rounded-full
-          text-[10px]
-          font-black
-          bg-amber-100
-          text-amber-700
-        ">
+        <div className={`absolute -top-3 rounded-full border px-3 py-1 text-[10px] font-black ${rank === 1 ? 'border-amber-500/35 bg-amber-500/15 text-amber-900 dark:border-amber-400/40 dark:bg-amber-400/15 dark:text-amber-200' : 'border-[#165B72]/20 bg-[#165B72]/5 text-[#165B72] dark:border-[#3A6676]/40 dark:bg-[#165B72]/12 dark:text-[#D6E8EE]'}`}>
 
           {
             rank===1
@@ -346,39 +297,19 @@ export const Leaderboard: React.FC = () => {
         }
 
 
-        <h3 className="
-          mt-3
-          font-black
-          text-sm
-          text-slate-900
-          dark:text-white
-        ">
+        <h3 className="mt-3 text-sm font-black text-slate-900 dark:text-[#F1F5F9]">
 
           {user.name}
 
         </h3>
 
 
-        <p className="
-          text-xs
-          text-slate-400
-        ">
+        <p className="text-xs text-slate-500 dark:text-[#A8B5C5]">
           @{user.username}
         </p>
 
 
-        <div className="
-          mt-3
-          flex
-          items-center
-          gap-1
-          px-3
-          py-1
-          rounded-full
-          bg-amber-500/10
-          text-amber-600
-          font-black
-        ">
+        <div className="mt-3 flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-3 py-1 font-black text-emerald-800 dark:border-emerald-400/40 dark:bg-emerald-400/15 dark:text-emerald-200">
 
           <Star
             className="
@@ -403,27 +334,13 @@ export const Leaderboard: React.FC = () => {
 
   return (
 
-    <div className="
-      max-w-6xl
-      mx-auto
-      space-y-6
-    ">
+    <div className="min-h-screen w-full bg-[#F5F9FA] px-4 py-6 font-sans text-slate-900 transition-colors duration-200 dark:bg-[#0B1220] dark:text-[#F1F5F9] sm:px-6">
+      <div className="mx-auto max-w-6xl space-y-6">
 
 
       <div className="text-center">
 
-        <div className="
-          inline-flex
-          items-center
-          gap-2
-          px-3
-          py-1
-          rounded-full
-          bg-amber-500/10
-          text-amber-600
-          text-xs
-          font-bold
-        ">
+        <div className="inline-flex items-center gap-2 rounded-full border border-amber-500/35 bg-amber-500/15 px-3 py-1 text-xs font-bold text-amber-900 dark:border-amber-400/40 dark:bg-amber-400/15 dark:text-amber-200">
 
           <Trophy className="w-4 h-4"/>
 
@@ -435,11 +352,7 @@ export const Leaderboard: React.FC = () => {
         </div>
 
 
-        <h1 className="
-          mt-3
-          text-3xl
-          font-black
-        ">
+        <h1 className="mt-3 text-3xl font-black text-slate-900 dark:text-[#F1F5F9]">
 
           {t(
             'Vinh Danh Cao Thủ',
@@ -448,26 +361,12 @@ export const Leaderboard: React.FC = () => {
 
         </h1>
 
-
-        <p className="
-          text-xs
-          text-slate-500
-        ">
-
-          Accepted submission = ⭐
-
-        </p>
-
       </div>
 
 
 
 
-      <div className="
-        grid
-        md:grid-cols-3
-        gap-4
-      ">
+      <div className="grid gap-5 pt-2 md:grid-cols-3">
 
         <PodiumCard
           user={top2}
@@ -495,14 +394,7 @@ export const Leaderboard: React.FC = () => {
 
 
         <Search
-          className="
-          absolute
-          left-3
-          top-3
-          w-4
-          h-4
-          text-slate-400
-          "
+          className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#165B72] dark:text-[#8BB8C6]"
         />
 
 
@@ -524,16 +416,7 @@ export const Leaderboard: React.FC = () => {
           }
 
 
-          className="
-          w-full
-          pl-10
-          py-2
-          rounded-xl
-          border
-          bg-white
-          dark:bg-slate-900
-          text-sm
-          "
+          className="w-full rounded-full border border-[#165B72]/20 bg-white py-2 pl-10 pr-4 text-sm text-slate-700 outline-none transition-colors placeholder:text-slate-400 focus:ring-2 focus:ring-[#165B72]/30 dark:border-[#3A6676]/40 dark:bg-[#101A2A] dark:text-[#F1F5F9] dark:placeholder:text-[#7C8DA3] dark:focus:ring-[#65B6C6]/35"
 
         />
 
@@ -544,41 +427,25 @@ export const Leaderboard: React.FC = () => {
 
 
 
-      <div className="
-        bg-white
-        dark:bg-slate-900
-        rounded-2xl
-        border
-        overflow-hidden
-      ">
+      <div className="overflow-hidden rounded-xl border border-[#165B72]/20 bg-white shadow-2xs transition-colors dark:border-[#3A6676]/40 dark:bg-[#101A2A]">
 
 
-        <table className="
-          w-full
-          text-sm
-        ">
+        <table className="w-full border-collapse text-sm">
 
 
           <thead>
 
-            <tr className="
-              bg-slate-50
-              dark:bg-slate-950
-              text-xs
-              text-slate-400
-            ">
+            <tr className="bg-gradient-to-br from-[#D9F2EA] to-[#DDF0F6] text-[11px] font-bold uppercase text-slate-950 dark:from-[#102B2E] dark:to-[#122536] dark:text-[#F1F5F9]">
 
-              <th className="p-4">
-                Rank
-              </th>
+              <th className="p-4">{t('Hạng', 'Rank')}</th>
 
               <th className="p-4 text-left">
-                User
+                {t('Người dùng', 'User')}
               </th>
 
 
               <th className="p-4">
-                Accuracy
+                {t('Độ chính xác', 'Accuracy')}
               </th>
 
 
@@ -593,7 +460,7 @@ export const Leaderboard: React.FC = () => {
 
 
 
-          <tbody>
+          <tbody className="divide-y divide-[#165B72]/10 font-medium text-slate-700 dark:divide-[#3A6676]/25 dark:text-[#D6E0E8]">
 
 
           {
@@ -602,17 +469,10 @@ export const Leaderboard: React.FC = () => {
               
               <tr
                 key={user.id}
-                className="
-                border-t
-                hover:bg-slate-50
-                "
+                className="transition-colors hover:bg-[#165B72]/5 dark:hover:bg-[#165B72]/12"
               >
 
-                <td className="
-                  p-4
-                  text-center
-                  font-black
-                ">
+                <td className="p-4 text-center font-black text-[#165B72] dark:text-[#65B6C6]">
 
                   #{index+1}
 
@@ -647,10 +507,7 @@ export const Leaderboard: React.FC = () => {
                       </p>
 
 
-                      <p className="
-                        text-xs
-                        text-slate-400
-                      ">
+                      <p className="text-xs text-slate-500 dark:text-[#A8B5C5]">
 
                         @{user.username}
 
@@ -678,12 +535,7 @@ export const Leaderboard: React.FC = () => {
                 </td>
 
 
-                <td className="
-                  p-4
-                  text-center
-                  font-black
-                  text-amber-600
-                ">
+                <td className="p-4 text-center font-black text-emerald-700 dark:text-[#55C39A]">
 
 
                   ⭐ {user.successfulSubmissions}
@@ -709,6 +561,7 @@ export const Leaderboard: React.FC = () => {
       </div>
 
 
+      </div>
     </div>
 
   );

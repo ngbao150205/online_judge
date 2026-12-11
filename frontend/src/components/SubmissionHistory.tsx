@@ -3,13 +3,8 @@ import { useEffect, useState } from 'react';
 import {
   X,
   RefreshCw,
-  Eye,
   ChevronLeft,
   ChevronRight,
-  Code2,
-  Clock,
-  CheckCircle2,
-  AlertCircle
 } from 'lucide-react';
 
 import { useLanguage } from '../context/LanguageContext';
@@ -100,64 +95,21 @@ function isPending(status: string) {
   return status === 'PENDING' || status === 'IN_PROGRESS';
 }
 
-function StatusBadge({
-  status,
-  t
-}:{
-  status:string;
-  t:any;
-}) {
+function StatusBadge({ status, t }: { status: string; t: any }) {
+  const success = status === 'AC' || status === 'ACCEPTED' || status === 'RUN_SUCCESS';
+  const pending = status === 'PENDING' || status === 'IN_PROGRESS' || status === 'RUNNING';
+  const colorClass = success
+    ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-800 dark:border-emerald-400/40 dark:bg-emerald-400/15 dark:text-emerald-200'
+    : pending
+      ? 'border-amber-500/35 bg-amber-500/15 text-amber-900 dark:border-amber-400/40 dark:bg-amber-400/15 dark:text-amber-200'
+      : 'border-rose-500/30 bg-rose-500/10 text-rose-800 dark:border-rose-400/40 dark:bg-rose-400/10 dark:text-rose-200';
 
-
-const success =
- status==='AC' ||
- status==='ACCEPTED';
-
-
-const pending =
- status==='PENDING' ||
- status==='IN_PROGRESS';
-
-
-return (
-
-<span
-className={`
-inline-flex items-center
-px-2 py-1
-rounded-lg
-text-[11px]
-font-bold
-border
-
-${
-success
-?
-'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400'
-:
-pending
-?
-'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-400'
-:
-'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-400'
+  return (
+    <span className={`inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-bold ${colorClass}`}>
+      {statusNames(t)[status] || status}
+    </span>
+  );
 }
-
-`}
->
-
-{statusNames(t)[status] || status}
-
-</span>
-
-)
-
-}
-
-const cellStyle = {
-  padding: '12px',
-  borderBottom: '1px solid #e5e7eb',
-  textAlign: 'left' as const,
-};
 
 export default function SubmissionHistory({
   apiBaseUrl = API_BASE_URL,
@@ -167,6 +119,8 @@ export default function SubmissionHistory({
   const [detail, setDetail] = useState<SubmissionDetail | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [page, setPage] = useState(1);
+  const [itemsPerPage, setItemsPerPage] = useState(10);
+  const [totalItems, setTotalItems] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [refreshKey, setRefreshKey] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -210,8 +164,8 @@ export default function SubmissionHistory({
         const [history, detailResponse] = await Promise.all([
           request<{
             data: Submission[];
-            pagination: { totalPages: number };
-          }>(`/submissions/history?page=${page}`),
+            pagination: { total: number; totalPages: number };
+          }>(`/submissions/history?page=${page}&limit=${itemsPerPage}`),
 
           selectedId
             ? request<{ data: SubmissionDetail }>(
@@ -223,6 +177,7 @@ export default function SubmissionHistory({
         if (stopped) return;
 
         setItems(history.data);
+        setTotalItems(history.pagination.total);
         setTotalPages(history.pagination.totalPages);
         setDetail(detailResponse?.data ?? null);
         setError('');
@@ -256,474 +211,161 @@ export default function SubmissionHistory({
       controller.abort();
       if (timer) clearTimeout(timer);
     };
-  }, [apiBaseUrl, page, selectedId, refreshKey]);
+  }, [apiBaseUrl, page, itemsPerPage, selectedId, refreshKey]);
 
   return (
-    <section
-        className="
-        bg-white
-        dark:bg-slate-900
-        border
-        border-slate-200
-        dark:border-slate-800
-        rounded-2xl
-        p-5
-        space-y-5
-        "
-    >
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          gap: 12,
-        }}
-      >
-        <h2 className="
-        text-lg
-        font-extrabold
-        text-slate-900
-        dark:text-white
-        ">
-        {t(
-        'Lịch sử nộp bài',
-        'Submission History'
-        )}
+    <section className="space-y-5 rounded-xl border border-[#165B72]/20 bg-white p-4 shadow-2xs transition-colors dark:border-[#3A6676]/40 dark:bg-[#101A2A] sm:p-6">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-lg font-extrabold text-slate-900 dark:text-[#F1F5F9]">
+          {t('Lịch sử nộp bài', 'Submission History')}
         </h2>
-
         <button
-            type="button"
-            disabled={loading}
-            onClick={() => {
-                setDetail(null);
-                setSelectedId(null);
-                setRefreshKey((value) => value + 1);
-            }}
-            className="
-            flex items-center gap-2
-            px-3 py-2
-            rounded-xl
-            bg-slate-100
-            dark:bg-slate-800
-            text-xs
-            font-bold
-            hover:bg-slate-200
-            dark:hover:bg-slate-700
-            disabled:opacity-50
-            disabled:cursor-not-allowed
-            "
-            >
-            <RefreshCw 
-                className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`}
-            />
+          type="button"
+          disabled={loading}
+          onClick={() => {
+            setDetail(null);
+            setSelectedId(null);
+            setRefreshKey((value) => value + 1);
+          }}
+          className="inline-flex items-center gap-2 rounded-full border border-[#165B72]/20 bg-[#165B72]/5 px-4 py-2 text-xs font-bold text-[#165B72] transition-colors hover:bg-[#165B72]/10 disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#3A6676]/40 dark:bg-[#165B72]/12 dark:text-[#D6E8EE] dark:hover:bg-[#165B72]/20"
+        >
+          <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+          {t('Làm mới', 'Refresh')}
+        </button>
+      </header>
 
-            {t(
-                'Làm mới',
-                'Refresh'
-            )}
-</button>
-      </div>
-
-      {error && <p role="alert" style={{ color: '#b91c1c' }}>{error}</p>}
-      {loading && <p>Đang tải kết quả...</p>}
-
+      {error && <p role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-800 dark:border-rose-400/40 dark:text-rose-200">{error}</p>}
+      {loading && <p className="text-sm text-slate-500 dark:text-[#A8B5C5]">{t('Đang tải kết quả...', 'Loading results...')}</p>}
       {!loading && !error && items.length === 0 && (
-        <p>Chưa có bài nộp trong trang này.</p>
+        <p className="rounded-xl border border-[#165B72]/15 bg-[#F5F9FA] px-4 py-8 text-center text-sm text-slate-500 dark:border-[#3A6676]/30 dark:bg-[#080E19] dark:text-[#A8B5C5]">
+          {t('Chưa có bài nộp trong trang này.', 'No submissions on this page yet.')}
+        </p>
       )}
 
-      <div style={{ overflowX: 'auto' }}>
-  <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-    <thead>
-      <tr>
-        {[
-          t('Bài tập', 'Problem'),
-          t('Ngôn ngữ', 'Language'),
-          t('Trạng thái', 'Status'),
-          t('Testcase', 'Testcases'),
-          t('Thời điểm', 'Submitted At'),
-          ''
-        ].map((title, index) => (
-          <th key={index} style={cellStyle}>
-            {title}
-          </th>
-        ))}
-      </tr>
-    </thead>
-
-          <tbody>
-            {items.map((item) => (
-  <tr key={item.id}>
-    <td style={cellStyle}>
-      {item.problem.title}
-    </td>
-
-    <td style={cellStyle}>
-      {item.language}
-    </td>
-
-    <td style={cellStyle}>
-      <StatusBadge
-        status={item.status}
-        t={t}
-      />
-    </td>
-
-    <td style={cellStyle}>
-      {item.totalTestcases > 0
-        ? `${item.passed}/${item.totalTestcases} ${t(
-            'đúng',
-            'passed'
-          )} · ${item.completed} ${t(
-            'đã chấm',
-            'completed'
-          )}`
-        : t(
-            'Dữ liệu lịch sử cũ',
-            'Legacy history data'
-          )}
-    </td>
-
-    <td style={cellStyle}>
-      {new Date(item.createdAt).toLocaleString(
-        'vi-VN'
+      {items.length > 0 && (
+        <div className="overflow-x-auto rounded-xl border border-[#165B72]/15 dark:border-[#3A6676]/30">
+          <table className="w-full min-w-[760px] border-collapse text-left text-xs">
+            <thead>
+              <tr className="bg-gradient-to-br from-[#D9F2EA] to-[#DDF0F6] text-[11px] font-bold uppercase text-slate-950 dark:from-[#102B2E] dark:to-[#122536] dark:text-[#F1F5F9]">
+                {[t('Bài tập', 'Problem'), t('Ngôn ngữ', 'Language'), t('Trạng thái', 'Status'), t('Testcase', 'Testcases'), t('Thời điểm', 'Submitted At')].map((title, index) => (
+                  <th key={index} className="border-b border-[#165B72]/20 px-3 py-3 dark:border-[#3A6676]/40 sm:px-4">{title}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#165B72]/10 font-medium text-slate-700 dark:divide-[#3A6676]/25 dark:text-[#D6E0E8]">
+              {items.map((item) => (
+                <tr
+                  key={item.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={t(`Xem chi tiết bài nộp ${item.problem.title}`, `View submission details for ${item.problem.title}`)}
+                  onClick={() => {
+                    setDetail(null);
+                    setSelectedId(item.id);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      setDetail(null);
+                      setSelectedId(item.id);
+                    }
+                  }}
+                  className="cursor-pointer transition-colors hover:bg-[#165B72]/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#165B72] dark:hover:bg-[#165B72]/12 dark:focus-visible:ring-[#65B6C6]"
+                >
+                  <td className="px-3 py-3.5 font-bold text-slate-900 dark:text-[#F1F5F9] sm:px-4">{item.problem.title}</td>
+                  <td className="px-3 py-3.5 sm:px-4">{item.language}</td>
+                  <td className="px-3 py-3.5 sm:px-4"><StatusBadge status={item.status} t={t} /></td>
+                  <td className="px-3 py-3.5 sm:px-4">
+                    {item.totalTestcases > 0
+                      ? `${item.passed}/${item.totalTestcases} ${t('đúng', 'passed')} · ${item.completed} ${t('đã chấm', 'completed')}`
+                      : t('Dữ liệu lịch sử cũ', 'Legacy history data')}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-3.5 text-slate-500 dark:text-[#A8B5C5] sm:px-4">{new Date(item.createdAt).toLocaleString('vi-VN')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
-    </td>
 
-    <td style={cellStyle}>
-      <button
-        onClick={() => {
-          setDetail(null);
-          setSelectedId(item.id);
-        }}
-        className="
-          flex items-center gap-1
-          px-3 py-1.5
-          rounded-lg
-          bg-blue-50
-          dark:bg-blue-950/50
-          text-blue-600
-          dark:text-blue-400
-          text-xs
-          font-bold
-        "
-      >
-        <Eye className="w-3.5 h-3.5" />
+      {totalItems > 0 && (
+        <nav aria-label={t('Phân trang lịch sử', 'History pagination')} className="flex flex-col items-center justify-between gap-3 rounded-xl border-t border-[#165B72]/20 bg-gradient-to-br from-[#D9F2EA] to-[#DDF0F6] px-4 py-3 text-xs text-slate-600 dark:border-[#3A6676]/40 dark:from-[#102B2E] dark:to-[#122536] dark:text-[#A8B5C5] sm:flex-row">
+          <div className="flex items-center gap-2">
+            <span>{t('Hiển thị', 'Show')}</span>
+            <select
+              value={itemsPerPage}
+              onChange={(event) => {
+                setItemsPerPage(Number(event.target.value));
+                setPage(1);
+              }}
+              className="rounded-full border border-[#165B72]/20 bg-white px-3 py-1 font-semibold text-slate-700 outline-none focus:ring-2 focus:ring-[#165B72]/30 dark:border-[#3A6676]/40 dark:bg-[#101A2A] dark:text-[#F1F5F9] dark:focus:ring-[#65B6C6]/35"
+            >
+              {[5, 10, 20, 50].map((size) => <option key={size} value={size}>{size}</option>)}
+            </select>
+            <span>{t('bài/trang (Tổng ', 'per page (Total ')}<strong className="text-slate-900 dark:text-[#F1F5F9]">{totalItems}</strong>{t(' bài nộp)', ' submissions)')}</span>
+          </div>
 
-        {t(
-          'Chi tiết',
-          'Details'
-        )}
-      </button>
-    </td>
-  </tr>
-))}
-          </tbody>
-        </table>
-      </div>
-
-      <div style={{ display: 'flex', gap: 12, marginTop: 16 }}>
-  <button
-    type="button"
-    disabled={page <= 1 || loading}
-    onClick={() => setPage((value) => value - 1)}
-  >
-    {t(
-      'Trang trước',
-      'Previous Page'
-    )}
-  </button>
-
-  <span>
-    {t(
-      'Trang',
-      'Page'
-    )}{' '}
-    {page}/{totalPages}
-  </span>
-
-  <button
-    type="button"
-    disabled={page >= totalPages || loading}
-    onClick={() => setPage((value) => value + 1)}
-  >
-    {t(
-      'Trang sau',
-      'Next Page'
-    )}
-  </button>
-</div>
+          <div className="flex items-center gap-1">
+            <button type="button" onClick={() => setPage((value) => Math.max(value - 1, 1))} disabled={page === 1 || loading} className="rounded-full border border-[#165B72]/20 bg-white p-2 text-[#165B72] transition-colors hover:bg-[#165B72]/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-[#3A6676]/40 dark:bg-[#101A2A] dark:text-[#D6E8EE] dark:hover:bg-[#165B72]/15" title={t('Trang trước', 'Previous page')}><ChevronLeft className="h-4 w-4" /></button>
+            {Array.from({ length: totalPages }, (_, index) => index + 1)
+              .filter((pageNumber) => pageNumber === 1 || pageNumber === totalPages || Math.abs(pageNumber - page) <= 1)
+              .map((pageNumber, index, pages) => (
+                <span key={pageNumber} className="contents">
+                  {index > 0 && pageNumber - pages[index - 1] > 1 && <span className="px-1 text-slate-400 dark:text-[#7C8DA3]">...</span>}
+                  <button type="button" onClick={() => setPage(pageNumber)} disabled={loading} aria-current={page === pageNumber ? 'page' : undefined} className={`min-w-8 rounded-full border px-2.5 py-1.5 font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${page === pageNumber ? 'border-[#165B72] bg-[#165B72] text-white shadow-2xs dark:border-[#65B6C6]' : 'border-[#165B72]/20 bg-white text-slate-700 hover:bg-[#165B72]/5 dark:border-[#3A6676]/40 dark:bg-[#101A2A] dark:text-[#F1F5F9] dark:hover:bg-[#165B72]/15'}`}>{pageNumber}</button>
+                </span>
+              ))}
+            <button type="button" onClick={() => setPage((value) => Math.min(value + 1, totalPages))} disabled={page === totalPages || loading} className="rounded-full border border-[#165B72]/20 bg-white p-2 text-[#165B72] transition-colors hover:bg-[#165B72]/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-[#3A6676]/40 dark:bg-[#101A2A] dark:text-[#D6E8EE] dark:hover:bg-[#165B72]/15" title={t('Trang kế tiếp', 'Next page')}><ChevronRight className="h-4 w-4" /></button>
+          </div>
+        </nav>
+      )}
 
       {detail && (
-
-<div
-className="
-fixed inset-0
-z-50
-flex
-items-center
-justify-center
-p-4
-bg-slate-900/60
-backdrop-blur-sm
-"
->
-
-<div
-className="
-w-full
-max-w-4xl
-max-h-[90vh]
-overflow-y-auto
-bg-white
-dark:bg-slate-900
-rounded-2xl
-border
-border-slate-200
-dark:border-slate-800
-shadow-xl
-"
->
-
-
-<div
-className="
-flex
-justify-between
-items-center
-px-6
-py-4
-border-b
-border-slate-200
-dark:border-slate-800
-"
->
-
-<h3
-className="
-font-bold
-text-slate-900
-dark:text-white
-"
->
-{detail.problem.title}
-</h3>
-
-
-<button
-onClick={()=>{
- setDetail(null);
- setSelectedId(null);
-}}
->
-<X/>
-</button>
-
-</div>
-
-
-<div className="p-6 space-y-5">
-
-
-<div className="flex gap-3 items-center">
-
-<StatusBadge
-status={detail.status}
-t={t}
-/>
-
-<span className="text-xs text-slate-500">
-{detail.passed}/{detail.totalTestcases}
-</span>
-
-</div>
-
-<div className="overflow-x-auto">
-
-<table className="
-w-full
-text-xs
-border-collapse
-">
-
-<thead>
-<tr
-className="
-bg-slate-50
-dark:bg-slate-950
-"
->
-
-<th style={cellStyle}>
-{t('Testcase','Testcase')}
-</th>
-
-<th style={cellStyle}>
-{t('Trạng thái','Status')}
-</th>
-
-<th style={cellStyle}>
-  Input
-</th>
-
-<th style={cellStyle}>
-{t('Output','Output')}
-</th>
-
-<th style={cellStyle}>
-{t('Thông báo','Message')}
-</th>
-
-</tr>
-</thead>
-
-
-<tbody>
-
-{detail.results.map((item)=>(
-
-<tr key={item.id}>
-
-<td style={cellStyle}>
-
-#{item.number}
-
-{' '}
-
-{item.isHidden
-?
-t('(ẩn)','(hidden)')
-:
-t('(công khai)','(public)')
-}
-
-</td>
-
-
-<td style={cellStyle}>
-
-<StatusBadge
-status={item.status}
-t={t}
-/>
-
-</td>
-
-
-<td style={cellStyle}>
-
-<pre
-className="
-whitespace-pre-wrap
-font-mono
-text-xs
-text-slate-700
-dark:text-slate-300
-"
->
-{
-item.input
-?
-item.input
-:
-'—'
-}
-</pre>
-
-</td>
-
-
-<td style={cellStyle}>
-
-<pre
-className="
-whitespace-pre-wrap
-font-mono
-text-xs
-text-slate-700
-dark:text-slate-300
-"
->
-{
-item.output
-?
-item.output
-:
-item.isHidden
-?
-t(
-  'Output ẩn',
-  'Hidden output'
-)
-:
-'—'
-}
-</pre>
-
-</td>
-
-
-<td style={cellStyle}>
-
-{
-item.errorLog
-?
-item.errorLog
-:
-'—'
-}
-
-</td>
-
-
-</tr>
-
-))}
-
-</tbody>
-
-</table>
-
-</div>
-
-
-<div>
-
-<h4 className="
-font-bold
-text-sm
-mb-2
-">
-{t(
-'Mã nguồn',
-'Source Code'
-)}
-</h4>
-
-
-<pre
-className="
-p-4
-rounded-xl
-bg-slate-950
-text-slate-100
-overflow-x-auto
-text-xs
-"
->
-{detail.sourceCode}
-</pre>
-
-</div>
-
-
-</div>
-
-
-</div>
-
-</div>
-
-)}
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#080E19]/70 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label={detail.problem.title}>
+          <div className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-[#165B72]/20 bg-white shadow-xl dark:border-[#3A6676]/40 dark:bg-[#101A2A]">
+            <header className="flex items-center justify-between gap-4 border-b border-[#165B72]/15 px-5 py-4 dark:border-[#3A6676]/30 sm:px-6">
+              <div>
+                <h3 className="font-bold text-slate-900 dark:text-[#F1F5F9]">{detail.problem.title}</h3>
+                <p className="mt-1 text-xs text-slate-500 dark:text-[#A8B5C5]">{new Date(detail.createdAt).toLocaleString('vi-VN')}</p>
+              </div>
+              <button type="button" aria-label={t('Đóng', 'Close')} onClick={() => { setDetail(null); setSelectedId(null); }} className="rounded-full p-2 text-slate-600 transition-colors hover:bg-[#165B72]/5 dark:text-[#A8B5C5] dark:hover:bg-[#165B72]/15"><X className="h-5 w-5" /></button>
+            </header>
+
+            <div className="space-y-5 p-4 sm:p-6">
+              <div className="flex flex-wrap items-center gap-3">
+                <StatusBadge status={detail.status} t={t} />
+                <span className="text-xs text-slate-500 dark:text-[#A8B5C5]">{detail.passed}/{detail.totalTestcases} {t('testcase đúng', 'testcases passed')}</span>
+              </div>
+
+              <div className="overflow-x-auto rounded-xl border border-[#165B72]/15 dark:border-[#3A6676]/30">
+                <table className="w-full min-w-[680px] border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-gradient-to-br from-[#D9F2EA] to-[#DDF0F6] text-left font-bold text-slate-950 dark:from-[#102B2E] dark:to-[#122536] dark:text-[#F1F5F9]">
+                      {[t('Testcase', 'Testcase'), t('Trạng thái', 'Status'), 'Input', t('Output', 'Output'), t('Thông báo', 'Message')].map((label) => <th key={label} className="border-b border-[#165B72]/20 px-3 py-3 dark:border-[#3A6676]/40">{label}</th>)}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#165B72]/10 text-slate-700 dark:divide-[#3A6676]/25 dark:text-[#D6E0E8]">
+                    {detail.results.map((item) => (
+                      <tr key={item.id} className="align-top">
+                        <td className="px-3 py-3">#{item.number} {item.isHidden ? t('(ẩn)', '(hidden)') : t('(công khai)', '(public)')}</td>
+                        <td className="px-3 py-3"><StatusBadge status={item.status} t={t} /></td>
+                        <td className="px-3 py-3"><pre className="whitespace-pre-wrap font-mono text-xs">{item.input || '—'}</pre></td>
+                        <td className="px-3 py-3"><pre className="whitespace-pre-wrap font-mono text-xs">{item.output || (item.isHidden ? t('Output ẩn', 'Hidden output') : '—')}</pre></td>
+                        <td className="max-w-xs whitespace-pre-wrap px-3 py-3">{item.errorLog || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div>
+                <h4 className="mb-2 text-sm font-bold text-slate-900 dark:text-[#F1F5F9]">{t('Mã nguồn', 'Source Code')}</h4>
+                <pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded-xl border border-[#3A6676]/30 bg-[#080E19] p-4 font-mono text-xs text-slate-100">{detail.sourceCode}</pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

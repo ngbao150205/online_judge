@@ -40,7 +40,10 @@ export const explainBody = z.object({ ...execution, errorMessage: inputText.opti
 // Query values are strings; accept only scalar positive integers before controllers parse them.
 const positiveQuery = (max: number) => z.string().regex(/^[1-9]\d*$/)
   .refine(value => Number.isSafeInteger(Number(value)) && Number(value) <= max, `Giá trị tối đa ${max}`);
-export const historyQuery = z.object({ page: positiveQuery(1000000).optional() });
+export const historyQuery = z.object({
+  page: positiveQuery(1000000).optional(),
+  limit: positiveQuery(50).optional(),
+});
 export const problemQuery = z.object({
   page: positiveQuery(1000000).optional(), limit: positiveQuery(100).optional(),
   search: z.string().max(200).optional(), categoryId: uuid.optional(), difficulty: difficulty.optional(),

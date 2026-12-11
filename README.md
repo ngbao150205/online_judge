@@ -59,6 +59,7 @@ Mở `.env` bằng trình soạn thảo và điền:
 - `AWS_REGION`.
 - `SQS_QUEUE_URL` và `RESULT_QUEUE_URL` — hai URL queue standard khác nhau, cùng region và AWS account. URL có dạng `https://sqs.<region>.amazonaws.com/<account-id>/<queue-name>`.
 - Credential AWS nếu chạy Docker local bằng access key; có thể để trống khi môi trường container đã được cấu hình credential chain/IAM role.
+- `PRISMA_CA_FILE` chỉ cần đặt nếu mạng yêu cầu CA tùy chỉnh để tải Prisma engine; dùng file PEM CA công khai ở dưới `.local/`, không dùng private key.
 
 Giữ `SQS_ENDPOINT_URL` rỗng khi dùng AWS thật. Các tích hợp Google, SMTP và AI là tùy chọn; chỉ điền nếu muốn sử dụng các chức năng đó. Không cần tự đặt `DATABASE_URL`: Compose tạo URL nội bộ từ cấu hình PostgreSQL trong `.env`.
 
@@ -110,6 +111,16 @@ Compose build lại image khi source thay đổi và khởi động các service
 docker compose ps -a
 docker compose logs --tail=100 backend sandbox-worker
 ```
+
+Nếu muốn kiểm tra biên dịch trực tiếp trên máy host, cài dependencies của hai ứng dụng rồi chạy build từ root:
+
+```sh
+npm ci --prefix backend
+npm ci --prefix frontend
+npm run build
+```
+
+Lệnh root tạo Prisma Client với URL PostgreSQL giả chỉ phục vụ bước generate; nó không kết nối database. Lệnh build Docker cũng dùng `--use-system-ca` khi Prisma tải engine trong môi trường có CA hệ thống.
 
 Trong giao diện, người dùng có thể chạy code với stdin, chạy thử testcase công khai, nộp bài chính thức và xem kết quả. PLAYGROUND và bài nộp chính thức được lưu trong PostgreSQL để xem lịch sử; PROBLEM_TRIAL chỉ giữ trạng thái/kết quả tạm theo TTL trong Redis.
 

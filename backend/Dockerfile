@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM node:24-bookworm-slim AS base
 RUN apt-get update \
     && apt-get install -y --no-install-recommends openssl ca-certificates \
@@ -10,7 +11,12 @@ RUN npm ci
 COPY tsconfig.json prisma.config.ts ./
 COPY prisma ./prisma
 COPY src ./src
-RUN DATABASE_URL=postgresql://build:build@localhost/build npm run db:generate \
+RUN --mount=type=secret,id=prisma_ca,target=/run/secrets/prisma-ca.pem,required=false \
+    if [ -f /run/secrets/prisma-ca.pem ] && grep -q 'BEGIN CERTIFICATE' /run/secrets/prisma-ca.pem; then \
+      NODE_OPTIONS=--use-system-ca NODE_EXTRA_CA_CERTS=/run/secrets/prisma-ca.pem DATABASE_URL=postgresql://build:build@localhost/build npm run db:generate; \
+    else \
+      NODE_OPTIONS=--use-system-ca DATABASE_URL=postgresql://build:build@localhost/build npm run db:generate; \
+    fi \
     && npm run build
 
 FROM build AS production-dependencies

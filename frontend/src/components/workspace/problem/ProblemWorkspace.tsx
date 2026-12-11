@@ -8,6 +8,7 @@ import {
   useNavigate,
   useLocation,
 } from 'react-router-dom';
+import { useLanguage } from '../../../context/LanguageContext';
 
 import type {
   Problem,
@@ -35,6 +36,9 @@ import {
   ProblemDrawer,
 } from '../components/ProblemDrawer';
 
+import { LanguageChangeDialog } from '../components/LanguageChangeDialog';
+import { ExitWorkspaceDialog } from '../components/ExitWorkspaceDialog';
+
 interface ProblemWorkspaceProps {
   problem: Problem;
 }
@@ -57,31 +61,38 @@ const parseJSON = <T,>(
   }
 };
 
-const getCodeTemplate = (
-  problem: Problem,
-  language: string
-) => {
-  const templates =
-    parseJSON<
-      Record<string, string>
-    >(problem.codeTemplates);
+const getDefaultCodeTemplate = (language: string) => {
+  switch (language.toLowerCase()) {
+    case 'cpp':
+      return `#include <iostream>
+using namespace std;
 
-  if (!templates) {
-    return '';
+int main() {
+    // Code của bạn
+
+    return 0;
+}`;
+    case 'python':
+      return '# Code của bạn';
+    default:
+      return '';
   }
+};
+
+const getCodeTemplate = (problem: Problem, language: string) => {
+  const templates = parseJSON<Record<string, string>>(problem.codeTemplates);
 
   return (
-    templates[language] ||
-    templates[
-      language.toLowerCase()
-    ] ||
-    ''
+    templates?.[language] ||
+    templates?.[language.toLowerCase()] ||
+    getDefaultCodeTemplate(language)
   );
 };
 
 export const ProblemWorkspace = ({
   problem,
 }: ProblemWorkspaceProps) => {
+  const { t } = useLanguage();
   const navigate =
     useNavigate();
 
@@ -95,6 +106,12 @@ export const ProblemWorkspace = ({
 
   const [language, setLanguage] =
     useState('cpp');
+
+  const [pendingLanguage, setPendingLanguage] =
+    useState<string | null>(null);
+
+  const [showExitDialog, setShowExitDialog] =
+    useState(false);
 
   const [code, setCode] =
     useState('');
@@ -144,7 +161,7 @@ export const ProblemWorkspace = ({
   const {
   runResult,
   loading: runLoading,
-  runProblemCode,
+  runCustomCode,
 } = useCodeExecution();
 
   const {
@@ -198,9 +215,7 @@ export const ProblemWorkspace = ({
   /**
    * Đổi ngôn ngữ.
    */
-  const handleLanguageChange = (
-    newLanguage: string
-  ) => {
+  const applyLanguageChange = (newLanguage: string) => {
     setLanguage(newLanguage);
 
     const template =
@@ -212,6 +227,20 @@ export const ProblemWorkspace = ({
     setCode(template);
   };
 
+  const handleLanguageChange = (newLanguage: string) => {
+    if (newLanguage === language) return;
+
+    const currentTemplate = getCodeTemplate(problem, language);
+    const hasEditedCode = code.trim() && code !== currentTemplate;
+
+    if (hasEditedCode) {
+      setPendingLanguage(newLanguage);
+      return;
+    }
+
+    applyLanguageChange(newLanguage);
+  };
+
   /**
    * Chạy code custom input.
    */
@@ -219,10 +248,11 @@ export const ProblemWorkspace = ({
   setResultSource('run');
   setActiveTab('result');
 
-  await runProblemCode({
+  await runCustomCode({
     problemId: problem.id,
     language,
     sourceCode: code,
+    customInput,
   });
 };
 
@@ -241,6 +271,31 @@ export const ProblemWorkspace = ({
     });
   };
 
+  const navigateBack = () => {
+    if (fromRoadmap && roadmapId) {
+      navigate(`/roadmaps/${roadmapId}`);
+      return;
+    }
+
+    navigate('/problems', {
+      state: {
+        openDetailSlug: problem.slug,
+      },
+    });
+  };
+
+  const handleBack = () => {
+    const currentTemplate = getCodeTemplate(problem, language);
+    const hasEditedCode = code.trim() && code !== currentTemplate;
+
+    if (hasEditedCode) {
+      setShowExitDialog(true);
+      return;
+    }
+
+    navigateBack();
+  };
+
   /**
    * AI debug.
    */
@@ -257,7 +312,7 @@ export const ProblemWorkspace = ({
       const errorMessage =
         runResult?.stdout ||
         submissionResult?.compileLog ||
-        'Không có thông tin lỗi execution';
+        t('Không có thông tin lỗi thực thi', 'No execution error details');
 
       const suggestion =
         await explainCode({
@@ -278,7 +333,7 @@ export const ProblemWorkspace = ({
       setAiSuggestion(
         error instanceof Error
           ? error.message
-          : 'Không thể kết nối Trợ Giảng AI.'
+          : t('Không thể kết nối Trợ giảng AI.', 'Could not connect to the AI assistant.')
       );
     } finally {
       setAiLoading(false);
@@ -328,6 +383,7 @@ export const ProblemWorkspace = ({
       <WorkspaceLayout
         isSandbox={false}
         title={problem.title}
+        difficulty={problem.difficulty}
         language={language}
         code={code}
         customInput={customInput}
@@ -360,18 +416,7 @@ export const ProblemWorkspace = ({
             true
           )
         }
-        onBack={() => {
-            if (fromRoadmap && roadmapId) {
-                navigate(`/roadmaps/${roadmapId}`);
-                return;
-            }
-
-            navigate('/problems', {
-                state: {
-                openDetailSlug: problem.slug,
-                },
-            });
-            }}
+        onBack={handleBack}
       />
 
       <ProblemDrawer
@@ -385,6 +430,23 @@ export const ProblemWorkspace = ({
           )
         }
       />
+
+      {showExitDialog && (
+        <ExitWorkspaceDialog
+          onStay={() => setShowExitDialog(false)}
+          onExit={navigateBack}
+        />
+      )}
+
+      {pendingLanguage && (
+        <LanguageChangeDialog
+          onCancel={() => setPendingLanguage(null)}
+          onConfirm={() => {
+            applyLanguageChange(pendingLanguage);
+            setPendingLanguage(null);
+          }}
+        />
+      )}
     </>
   );
 };

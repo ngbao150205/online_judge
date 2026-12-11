@@ -13,7 +13,19 @@ export async function getAdminStatsService() {
 export async function getLiveSubmissionsService() {
   const rows = await prisma.submission.findMany({ take: 5, orderBy: { createdAt: 'desc' }, include: { user: { select: { name: true } }, problem: { select: { title: true } } } });
   return rows.map(row => ({ id: `#SUB${row.id}`, user: row.user.name, problem: row.problem.title, lang: row.language, result: row.status,
-    cpu: row.totalTime === null ? 'Chưa đo' : `${row.totalTime} ms`, time: row.createdAt.toLocaleTimeString('vi-VN') }));
+    cpu: row.totalTime === null ? 'Chưa đo' : `${row.totalTime} ms`,
+    time: row.createdAt.toLocaleString('vi-VN', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour12: false,
+    }),
+    createdAt: row.createdAt.toISOString(),
+  }));
 }
 export const getWorkersService = getWorkerSnapshots;
 export async function getAlertsService() {

@@ -1,5 +1,6 @@
 import { API_BASE_URL } from '../../../config/api';
 import { apiFetch } from '../../../services/api';
+import { workspaceText } from './localization';
 const API_BASE = API_BASE_URL;
 
 interface ExplainCodeParams {
@@ -35,7 +36,7 @@ export const explainCode = async ({
   if (!response.ok) {
     throw new Error(
       data?.message ||
-        `Lỗi AI (${response.status})`
+        workspaceText(`Lỗi AI (${response.status})`, `AI error (${response.status})`)
     );
   }
 

@@ -20,7 +20,7 @@ import { AdminProblems } from './pages/AdminProblems';
 import { AdminRoadmaps } from './pages/AdminRoadmaps';
 import  Workspace from './components/workspace/Workspace';
 import {AdminUsers} from './pages/AdminUsers';
-import {Leaderboard} from './components/Leaderboard';
+import {Leaderboard} from './pages/Leaderboard';
 import SubmissionHistoryPage from './pages/SubmissionHistoryPage';
 
 export const App: React.FC = () => {

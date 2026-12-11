@@ -1,120 +1,101 @@
-# Đánh giá mức độ triển khai theo mục tiêu đề tài
+# Tình trạng triển khai các chức năng của hệ thống
 
-**Ngày rà soát:** 23/10/2026
-**Cơ sở đánh giá:** mã nguồn, cấu hình Docker, tests và tài liệu nằm trong repository. Trạng thái môi trường cloud bên ngoài repository không thể xác nhận chỉ từ mã nguồn.
+**Ngày rà soát:** 02/11/2026
+**Phạm vi:** đối chiếu mục tiêu đề tài với mã nguồn, cấu hình, test và tài liệu trong repository.
+**Cách hiểu trạng thái:** “Đã triển khai” nghĩa là có luồng chức năng trong mã nguồn; chỉ ghi “đã kiểm thử” khi có test hoặc minh chứng tương ứng. Việc có cấu hình Docker/AWS không tự chứng minh hệ thống đã được đưa lên Internet công khai.
 
-## Kết luận tổng quan
+## Kết luận
 
-Nền tảng đã hoàn thành phần lớn luồng sản phẩm cốt lõi: người học quản lý tài khoản, chọn bài, viết và chạy Python/C++, nộp bài, nhận kết quả theo testcase, xem lịch sử bài nộp và tiến độ. Backend và Go worker được nối bất đồng bộ qua AWS SQS; chương trình chạy trong container Docker riêng có giới hạn tài nguyên và kiểm soát quyền.
+Các luồng sản phẩm cốt lõi đã được triển khai: tài khoản, ngân hàng bài tập, workspace Python/C++, chạy thử/nộp bài, chấm bằng testcase, lưu lịch sử, tiến độ và giao tiếp bất đồng bộ với worker. Backend dùng PostgreSQL/Redis/AWS SQS; worker Go tạo Docker sandbox riêng cho từng tác vụ.
 
-Đề tài **chưa chứng minh đủ các mục tiêu về sản phẩm vận hành trực tuyến và tự động co giãn**. Compose hiện chạy một worker theo cấu hình cố định; chưa thấy policy tự tăng/giảm số worker, hệ thống ghi nhận sự kiện scale hay bộ kiểm thử tải xác nhận khả năng phản ứng. Các tài liệu có ghi nhận smoke test với AWS SQS ngày 17/10/2026, nhưng điều đó tự nó không chứng minh frontend/backend đã được triển khai với URL công khai trên Internet.
+Những khoảng trống lớn nhất hiện nay là **triển khai và nghiệm thu môi trường Internet**, **tự động co giãn worker**, **đánh giá tải**, **đánh giá định lượng chất lượng AI**, và một số hạng mục hardening/UX của sandbox. Trong repo có phương án kiến trúc cloud và hướng dẫn chạy Docker, nhưng chưa có bằng chứng về endpoint public, DNS/TLS, hạ tầng cloud được quản lý bằng IaC hoặc kết quả autoscaling.
 
-## Luồng hiện tại
+## 1. Đã triển khai trong mã nguồn
 
-~~~text
-React workspace
-  -> Express API: xác thực cookie, rate limit, validate
-  -> PostgreSQL + Redis
-  -> AWS SQS job queue
-  -> Go worker
-  -> container Docker tạm cho Python/C++
-  -> AWS SQS result queue
-  -> Backend result consumer
-  -> PostgreSQL cho PLAYGROUND và submission chính thức / Redis TTL cho PROBLEM_TRIAL
-  -> Frontend poll và hiển thị kết quả
+| Chức năng | Cách hoạt động và công cụ | Mã nguồn / bằng chứng |
+| --- | --- | --- |
+| Đăng ký, đăng nhập, hồ sơ, đổi/quên mật khẩu, OTP và session | Frontend React/TypeScript gọi API Express. Backend dùng xác thực cookie `HttpOnly`, mật khẩu băm, session lưu PostgreSQL, OTP có thời hạn và giới hạn request qua Redis. Google OAuth và gửi email hoạt động khi cấu hình Client ID/SMTP hợp lệ. | `frontend/src/pages/`; `backend/src/routes/auth.routes.ts`; `backend/src/services/auth/`; `backend/src/middlewares/auth.middleware.ts`; `backend/src/middlewares/rate-limit.middleware.ts` |
+| Quản trị người dùng | API quản trị được bảo vệ bằng xác thực và role ADMIN; hỗ trợ quản lý tài khoản và soft delete để giữ liên kết lịch sử. | `backend/src/routes/admin.routes.ts`; `backend/src/routes/admin/user.routes.ts`; `backend/src/controllers/admin/user.controller.ts`; `backend/src/services/user.admin.service.ts` |
+| Ngân hàng bài tập, category, difficulty và roadmap | Backend cung cấp API đọc cho người học và API quản trị; Prisma/PostgreSQL lưu bài, testcase, danh mục và lộ trình. Testcase được version/bảo vệ khi đã có lịch sử; các tài nguyên liên quan lịch sử dùng chính sách hạn chế xóa. | `backend/src/routes/student/`; `backend/src/routes/admin/`; `backend/src/services/problem.*.service.ts`; `backend/src/services/roadmap.*.service.ts`; `backend/prisma/` |
+| Viết/chạy Python và C++ | Frontend có workspace/editor và chọn ngôn ngữ. API xác thực, kiểm tra dữ liệu rồi gửi tác vụ; Go worker chọn executor và chạy trong container theo ngôn ngữ. Có thể mở rộng ngôn ngữ bằng executor/image/checker mới, nhưng hiện hai ngôn ngữ này là phạm vi đã có. | `frontend/src/components/workspace/`; `frontend/src/components/workspace/services/executionService.ts`; `backend/src/services/execution/`; `sandbox/Dockerfile.python`; `sandbox/Dockerfile.cpp`; `sandbox/worker/internal/` |
+| Ba luồng chạy/nộp bài | **PLAYGROUND:** chạy với stdin do người dùng nhập, lưu lịch sử trong PostgreSQL. **PROBLEM_TRIAL:** chạy các testcase công khai, trạng thái tạm lưu Redis có TTL. **Nộp chính thức:** tạo submission, kết quả testcase và outbox trong transaction PostgreSQL rồi chấm cả testcase public/hidden theo cấu hình bài. | [SUBMISSION_FLOWS.md](SUBMISSION_FLOWS.md); `backend/src/services/execution/`; `backend/src/services/submission/`; `frontend/src/components/workspace/services/submissionService.ts` |
+| Kết quả biên dịch, chạy và testcase | Worker/backend phân loại CE, RE, WA, TLE, MLE, AC và lỗi hệ thống; trả trạng thái cùng kết quả testcase theo chính sách endpoint. Hidden testcase không được dùng ở luồng trial. | `sandbox/worker/internal/`; `backend/src/services/submission/result.service.ts`; `backend/src/utils/submission-status.ts` |
+| Lịch sử, tiến độ và bảng xếp hạng | Lịch sử Playground và submission chính thức lưu PostgreSQL; Trial có TTL trong Redis. Backend tổng hợp tiến độ roadmap và leaderboard từ dữ liệu submission; dashboard lấy thống kê vận hành từ database/queue/heartbeat. | `backend/src/services/execution/history.service.ts`; `backend/src/services/submission/history.service.ts`; `backend/src/services/roadmap.student.service.ts`; `backend/src/services/leaderboard.service.ts`; `backend/src/services/dashboard.service.ts` |
+| Xử lý job bất đồng bộ và chịu lỗi | PostgreSQL transactional outbox giữ job cần gửi; maintenance worker dispatch tới AWS SQS, retry/backoff và reconciliation; Go worker nhận job, chạy sandbox, gửi result; backend consumer cập nhật kết quả. Có heartbeat và DLQ monitoring. | `backend/src/services/outbox.service.ts`; `backend/src/services/judge-queue.service.ts`; `backend/src/workers/`; `sandbox/worker/cmd/worker/main.go`; `DOCKER.md` |
+| Sandbox và giới hạn tài nguyên cơ bản | Mỗi tác vụ có Docker container riêng: CPU 1 core, memory/swap limit, PID limit 64, không network, bỏ Linux capabilities, root filesystem read-only, `no-new-privileges`, tmpfs cho workspace. Worker đọc cgroup v2 metrics nếu môi trường cung cấp. | `sandbox/worker/internal/executor/docker_runtime.go`; `sandbox/Dockerfile.python`; `sandbox/Dockerfile.cpp` |
+| AI giải thích lỗi | Có service gọi provider HTTP tương thích Chat Completions, timeout, giới hạn kích thước phản hồi và xử lý lỗi provider. Chỉ hoạt động khi cấu hình URL/model và credential cần thiết. Phản hồi AI là gợi ý, không thay thế kết quả chấm. | `backend/src/services/ai.service.ts`; `backend/src/routes/student/ai.routes.ts`; `frontend/src/components/workspace/services/aiService.ts` |
+| Chạy stack và kiểm thử tích hợp cục bộ | Docker Compose chạy frontend, backend, PostgreSQL, Redis và sandbox worker; SQS dùng AWS trong Compose chính. Script deploy kiểm tra queue, backup và chạy migration; bộ test có stack riêng dùng ElasticMQ và volume độc lập. | `docker-compose.yml`; [DOCKER.md](DOCKER.md); `docker/deploy.sh`; `docker/backup.sh`; `docker/test.sh`; `docker/compose.test.yml`; `docker/smoke-test.mjs`; `docker/reliability-test.mjs`; `docker/outbox-test.mjs` |
+
+### Công cụ chính đang dùng
+
+- **Frontend:** React, TypeScript, Vite; giao tiếp HTTP với backend.
+- **Backend:** Node.js, TypeScript, Express 5 theo ES Modules; Prisma làm ORM/migration.
+- **Dữ liệu:** PostgreSQL là nguồn dữ liệu bền vững; Redis cho dữ liệu tạm, rate limit và heartbeat.
+- **Queue:** AWS SQS cho job/result; PostgreSQL outbox giúp lưu việc cần dispatch trước khi gửi queue.
+- **Chấm mã:** Go worker, Docker Engine, image riêng cho Python/C++; container tạm theo từng tác vụ.
+- **Kiểm thử:** Node test runner cho backend; Go tests cho executor/matcher; script Docker cho kiểm thử tích hợp và luồng end-to-end.
+
+## 2. Đã triển khai một phần, cần hoàn thiện hoặc nghiệm thu
+
+| Hạng mục | Đã có | Phần còn thiếu / cần làm rõ |
+| --- | --- | --- |
+| An toàn sandbox | Đã có các giới hạn Docker/cgroup nêu trên và xử lý timeout/memory. | Chưa thấy seccomp profile riêng được đóng gói trong repo; hiện cần xác minh Docker default profile trên host. Chưa có báo cáo pentest độc lập. Worker có quyền truy cập Docker socket nên máy chạy worker phải được cô lập. |
+| Output quá lớn | stdout/stderr được giới hạn buffer 64 KiB mỗi luồng, đồng thời tiếp tục drain để tránh tăng RAM vô hạn. | Vượt ngưỡng hiện chưa có trạng thái Output Limit Exceeded (OLE) riêng dễ hiểu; cần chốt cách kết thúc tiến trình, trạng thái API và nội dung hiển thị. Giới hạn buffer không tự chứng minh workload đã bị dừng ngay khi vượt ngưỡng. |
+| Đo tài nguyên | Worker đọc peak memory/CPU từ cgroup v2 và trả metrics nếu runtime hỗ trợ. | Môi trường không có counter phù hợp có thể không trả được số đo; cần ghi rõ null/không khả dụng. Cần thống nhất wall time với CPU time và kiểm tra trên đúng kernel/runtime triển khai. |
+| Gợi ý AI | Có tích hợp provider HTTP và gọi được khi cấu hình endpoint/model/credential. | Input hiện chủ yếu là ngôn ngữ, mã nguồn và thông báo lỗi; chưa có bộ benchmark lỗi chuẩn/rubric để đánh giá độ chính xác, tính hữu ích hoặc việc tránh đưa lời giải hoàn chỉnh. Cấu hình provider thật cần kiểm tra riêng. |
+| Google OAuth và email OTP | Luồng code có sẵn. | Phụ thuộc Google OAuth consent/client configuration, origin/redirect phù hợp, và SMTP credentials. Có mã nguồn không đồng nghĩa provider production đã hoạt động. |
+| Dashboard vận hành | Có trạng thái submission, worker heartbeat, thông tin queue/DLQ/outbox và một số metrics hiện tại. | Chưa có lịch sử scale event/biểu đồ năng lực worker theo thời gian; chưa phải hệ thống observability cloud đầy đủ với retention, alarm và tracing xuyên suốt. |
+| Cài đặt, backup và khôi phục local | Có Compose, migration, backup script và hướng dẫn restore. | Backup local không thay thế backup database cloud. Chưa có bằng chứng diễn tập restore định kỳ trên môi trường production/cloud hoặc số liệu RPO/RTO. |
+| Kiểm thử chức năng | Có backend route/middleware/controller/service/health/hardening tests; có Go executor/matcher tests và Docker integration stack riêng. | Chưa bao phủ đầy đủ provider bên ngoài, tải lớn, mọi kịch bản vận hành cloud hoặc người dùng thực. Các con số PASS ghi trong tài liệu trước đây là kết quả tại thời điểm chạy; cần chạy lại và lưu log nếu dùng làm minh chứng hiện tại. |
+
+## 3. Chưa triển khai hoặc chưa có bằng chứng triển khai
+
+| Hạng mục mục tiêu | Hiện trạng theo repository | Công việc để hoàn thành |
+| --- | --- | --- |
+| Sản phẩm truy cập qua Internet bằng endpoint chính thức | Có hướng dẫn Docker local và AWS SQS; [DEPLOYMENT_PLAN.md](DEPLOYMENT_PLAN.md) là tài liệu đề xuất, chưa phải cấu hình triển khai. Repo chưa chứng minh domain/endpoint public, DNS, TLS hoặc cloud hosting đang hoạt động. | Chọn AWS architecture, tạo hạ tầng, cấu hình DNS/HTTPS/cookie/proxy, deploy frontend/API/database/cache/worker, rồi lưu endpoint và kết quả smoke test từ mạng Internet. Nếu nhóm đã làm thủ công ngoài repo, bổ sung bằng chứng và runbook. |
+| Cloud infrastructure as code và pipeline phát hành | Không thấy bộ IaC/pipeline thể hiện đầy đủ VPC, IAM, database/cache, frontend/API, worker, secrets và rollout. | Chọn Terraform/CDK/CloudFormation, quản lý hạ tầng theo môi trường, build/push image, migration một lần, health gate và rollout/rollback. |
+| Worker autoscaling | Compose hiện có sandbox-worker chạy theo số replica cấu hình tĩnh. SQS depth/age và heartbeat là dữ liệu quan sát, không tự tăng/giảm worker. | Triển khai compute hỗ trợ Docker daemon do nhóm quản lý (phương án đề xuất là EC2 Auto Scaling Group riêng); đặt min/max và policy từ backlog/age; xử lý draining; ghi scale event; thử scale-out/scale-in. |
+| Đánh giá tải và hiệu năng | Chưa thấy bộ k6/Locust/Artillery hay báo cáo load test trong repo. | Tạo kịch bản tải tăng, ổn định, burst và giảm tải; đo p50/p95/p99, queue wait, throughput, lỗi, CPU/RAM và thời gian scale. |
+| Đánh giá chất lượng phản hồi AI | Chưa thấy dataset/rubric hoặc kết quả định lượng. | Chuẩn bị tập lỗi lập trình có đáp án/nhận xét chuẩn, chấm độ đúng và hữu ích, lưu phiên bản model/prompt và công bố giới hạn. |
+| Đánh giá với người học | Chưa thấy kịch bản usability, phiếu khảo sát hoặc tổng hợp kết quả. | Nếu điều kiện cho phép, thử với nhóm người học; đo khả năng hoàn thành tác vụ, độ rõ kết quả chấm và mức hữu ích của gợi ý. |
+| Ngôn ngữ lập trình ngoài Python/C++ | Chưa có executor/image/formatter/checker thứ ba trong cấu hình hiện tại. | Chọn ngôn ngữ tiếp theo, xây image tối thiểu, đặt resource policy, tích hợp worker và thêm test cho compile/runtime/TLE/MLE. |
+| Báo cáo nghiệm thu cloud/khôi phục/vận hành | Có kế hoạch kiến trúc và hướng dẫn local, nhưng chưa có tài liệu kết quả về endpoint công khai, chi phí thực, backup cloud/restore drill, logs/alarms và rollout thật. | Sau khi triển khai, ghi kiến trúc thực tế, endpoint, cấu hình đã ẩn secret, chi phí theo giả định/ngày đo, backup/restore và kết quả kiểm thử. |
+
+## Luồng xử lý tổng thể hiện tại
+
+~~~mermaid
+flowchart LR
+    U[Người học / React] --> API[Express API]
+    API --> PG[(PostgreSQL)]
+    API --> R[(Redis)]
+    API --> O[Outbox]
+    O --> SQS[AWS SQS job queue]
+    SQS --> W[Go worker]
+    W --> D[Docker sandbox Python / C++]
+    W --> RS[AWS SQS result queue]
+    RS --> C[Backend result consumer]
+    C --> PG
+    C --> R
+    API --> U
 ~~~
 
-Có ba luồng phân biệt trong [SUBMISSION_FLOWS.md](SUBMISSION_FLOWS.md):
+Trong Compose chính, API/result consumer/maintenance cùng chạy trong backend; worker là service riêng. Database và Redis là container local. Sandbox Python/C++ được tạo tạm cho job, không phải container thường trực của Compose. Xem chi tiết ba luồng tại [SUBMISSION_FLOWS.md](SUBMISSION_FLOWS.md) và hướng dẫn vận hành tại [DOCKER.md](DOCKER.md).
 
-- Chạy với stdin tự nhập: một job PLAYGROUND; metadata, mã nguồn và kết quả lưu trong PostgreSQL để xem lịch sử.
-- Chạy thử testcase công khai: job PROBLEM_TRIAL theo testcase công khai; kết quả tạm trong Redis.
-- Nộp chính thức: tạo submission, testcase results và outbox trong cùng transaction; worker chấm tất cả testcase chưa xóa, gồm hidden tests.
+## Thứ tự hoàn thiện đề xuất
 
-## Đối chiếu yêu cầu và mức độ hoàn thiện
+1. **Triển khai môi trường Internet:** chốt domain, region, ngân sách, hạ tầng, secrets, TLS, database/cache, queue, logs và backup; deploy một luồng Python/C++ end-to-end từ Internet.
+2. **Tự động co giãn worker:** chọn compute có Docker daemon do nhóm quản lý; triển khai scale theo backlog/queue age; thêm draining, scale events và kiểm thử burst.
+3. **Khép các thiếu hụt sandbox:** xác minh seccomp thực tế, định nghĩa OLE, kiểm thử hành vi bất thường và ghi ranh giới bảo mật của Docker socket.
+4. **Đo kiểm và đánh giá:** chạy load test, benchmark AI, restore drill và usability test nếu có điều kiện; lưu dữ liệu có thể tái lập.
+5. **Cập nhật tài liệu nghiệm thu:** thay trạng thái “chưa có bằng chứng” bằng kết quả thật, endpoint và phiên bản triển khai; không ghi nhận đề xuất thiết kế như chức năng đã chạy.
 
-| Yêu cầu trong đề cương | Trạng thái | Đánh giá theo repository |
-| --- | --- | --- |
-| Quản lý tài khoản và thông tin người dùng | **Đã triển khai** | Đăng ký/đăng nhập, Google tùy cấu hình, OTP/email, đổi và quên mật khẩu, hồ sơ, session, phân quyền, admin quản lý user. |
-| Ngân hàng bài tập theo chủ đề/mức độ | **Đã triển khai** | Bài tập, category, difficulty, tìm/lọc, testcase, active/soft-delete; admin quản lý bài và testcase. |
-| Viết và chạy code trực tuyến cho ít nhất hai ngôn ngữ | **Đã triển khai** | Workspace hỗ trợ Python và C++; có sandbox stdin và workspace theo bài. Thêm ngôn ngữ vẫn cần executor, image/checker và test mới. |
-| Trạng thái biên dịch, thực thi, testcase | **Đã triển khai** | Có CE, RE, WA, TLE, MLE, AC, SYSTEM_ERROR; chi tiết từng testcase, output và metrics được trả theo chính sách API. |
-| Public và hidden testcases | **Đã triển khai** | Chạy thử bài lấy testcase công khai; nộp chính thức lấy toàn bộ testcase chưa xóa. |
-| Lịch sử bài nộp, chạy Playground và tiến độ học tập | **Đã triển khai** | Submission chính thức, kết quả, Playground runs (mã nguồn, stdin, trạng thái, output và metrics) cùng roadmap progress lưu PostgreSQL. PROBLEM_TRIAL vẫn chỉ lưu Redis theo TTL. PLAYGROUND chưa có chính sách retention/xóa tự động. |
-| Thực thi mã không tin cậy và giới hạn tài nguyên | **Đã triển khai một phần** | Docker sandbox riêng; CPU 1 core, memory/swap limit, PID limit 64, network none, cap-drop ALL, read-only rootfs, no-new-privileges và tmpfs. Có TLE/MLE, stdout/stderr được giới hạn 64 KiB mỗi luồng. |
-| Cô lập syscall bằng seccomp | **Một phần / cần minh chứng** | Không thấy cấu hình seccomp profile riêng trong lệnh tạo container; hiện dựa vào Docker default seccomp profile cùng các giới hạn khác. Nếu báo cáo yêu cầu chứng minh seccomp, cần xác minh profile thực tế trên host và lưu minh chứng. |
-| Xử lý output quá lớn | **Một phần** | Bộ đệm stdout/stderr được chặn ở 64 KiB và tiếp tục drain để tránh phình RAM; hiện lỗi vượt ngưỡng được gom thành lỗi thực thi, chưa có trạng thái/output-limit riêng để giải thích rõ cho người học. |
-| Hàng đợi phân tán và xử lý nhiều job | **Đã triển khai một phần** | AWS SQS, transactional outbox, retry/backoff, DLQ, worker heartbeat và deadline reconciliation đã có. Worker Go xử lý đồng bộ từng job trong một tiến trình; có thể chạy nhiều replica thủ công nhưng chưa có autoscaler. |
-| Tự tăng/giảm số đơn vị xử lý theo tải | **Chưa triển khai** | Compose định nghĩa một sandbox-worker cố định; không có ECS/ASG/Kubernetes autoscaling policy hay logic scale dựa trên queue depth/age. Worker heartbeat và SQS queue depth là dữ liệu giám sát, chưa điều khiển scale. |
-| Theo dõi tải, trạng thái tác vụ và scale events | **Một phần** | Admin dashboard có submission status, heartbeat worker, worker CPU/RAM nếu có, queue pending/processing/DLQ, retry outbox và lỗi hệ thống. Chưa có lịch sử sự kiện scale, target/desired capacity hay biểu đồ tải theo thời gian. |
-| Gợi ý gỡ lỗi bằng mô hình ngôn ngữ lớn | **Đã triển khai một phần** | Có provider HTTP tương thích Chat Completions, timeout, giới hạn request và prompt an toàn. Input hiện gồm language, sourceCode và errorMessage; chưa gửi ngữ cảnh bài tập có cấu trúc hoặc đầy đủ kết quả testcase/metrics. Chất lượng chưa được đánh giá trên benchmark lỗi. |
-| Truy cập sản phẩm qua Internet | **Chưa có bằng chứng trong repository** | Có Compose phù hợp chạy stack trên máy/container host và tài liệu AWS SQS. Chưa thấy IaC/manifest cho hosting app, load balancer, TLS, DNS hoặc endpoint public. Cần xác nhận nếu nhóm đã triển khai thủ công ngoài repository. |
-| Kiểm thử chức năng | **Đã triển khai một phần tốt** | Backend có tests cho routes, middleware, controllers, services, auth, health và một số integration opt-in; docker/test.sh chạy stack kiểm thử riêng và luồng chấm. README ghi nhận 17 nhóm integration và 26 test backend pass. |
-| Đánh giá tải và autoscaling | **Chưa triển khai** | Không thấy bộ k6/Locust/Artillery hoặc kịch bản đo queue age, latency, throughput, error rate, tài nguyên và phản ứng scale khi tăng/giảm tải. |
-| Đánh giá chất lượng phản hồi AI | **Chưa triển khai** | Chưa thấy bộ mẫu lỗi có đáp án chuẩn, rubric chấm chẩn đoán/gợi ý hay tổng hợp định lượng. |
-| Đánh giá với người học | **Chưa triển khai / tùy điều kiện** | Chưa thấy kịch bản usability, phiếu khảo sát hoặc báo cáo kết quả người dùng. |
-| Tài liệu và khả năng cài đặt lại | **Đã triển khai một phần** | Có README, Docker guide, account flow, submission flow, migration/backup/deploy scripts và integration scripts. Cần bổ sung hướng dẫn cloud public và quy trình scale sau khi chọn hạ tầng thật. |
+## Tài liệu và mã nguồn tham chiếu
 
-### Giới hạn an toàn sandbox cần thể hiện trung thực
-
-Cấu hình hiện có các giới hạn mạnh ở cấp Docker/cgroup và syscall mặc định của Docker, nhưng không đồng nghĩa với một sandbox đa tầng đã được pentest. Worker được mount Docker socket để tạo container; đây là quyền quản trị daemon ở phía worker host, nên worker host cần được cô lập khỏi API/database và không được chia sẻ với workload người dùng. Khi báo cáo, phân biệt rõ các biện pháp đang có, profile seccomp thực tế và những kiểm thử đã chạy.
-Mã worker giới hạn output thu thập ở 64 KiB cho stdout và stderr. Đây là giới hạn bộ nhớ lưu output, không phải trạng thái OLE riêng. Cần bổ sung hành vi kết thúc workload hoặc phân loại riêng nếu yêu cầu đề tài bắt buộc xử lý quá nhiều output.
-
-## Những phần đã có thể trình bày/demo
-
-1. Đăng ký/đăng nhập và quản lý tài khoản; quản trị user.
-2. Tìm bài theo category/difficulty và quản trị bài/testcase.
-3. Chạy code Python/C++ trong sandbox với stdin.
-4. Chạy testcase public và nộp chính thức qua hàng đợi.
-5. Phân biệt lỗi biên dịch, runtime, output sai, TLE và MLE.
-6. Submission history, testcase results, roadmap progress.
-7. Dashboard worker/queue/DLQ và cơ chế retry/reconciliation.
-8. Tích hợp provider AI khi có cấu hình.
-9. Local Docker deployment và integration test có database/queue riêng.
-
-Phần chấm chính thức cần AWS SQS hợp lệ hoặc stack integration local; AI cần provider credentials; email/Google cần cấu hình riêng. Không dùng ảnh/output fixture để khẳng định cloud hoặc provider thật đã được kiểm thử.
-
-## Lộ trình hoàn thiện đề xuất
-
-### Ưu tiên 1: Chốt và triển khai môi trường Internet
-
-Phân tích kiến trúc đề xuất, luồng DNS/TLS, worker Docker, autoscaling, secrets, backup/restore, logging, chi phí và tiêu chí nghiệm thu xem tại [DEPLOYMENT_PLAN.md](DEPLOYMENT_PLAN.md).
-
-- Chọn kiến trúc cloud và ghi rõ các thành phần: web/API, PostgreSQL, Redis, SQS, Go worker, logs/metrics, backup.
-- Giải quyết yêu cầu Docker của sandbox worker. Worker hiện gọi Docker daemon qua socket; chọn compute có Docker daemon do nhóm quản lý, hoặc đổi executor sang dịch vụ batch/isolation phù hợp.
-- Cấu hình DNS/TLS, secret management, health checks, backup/restore và rollout.
-- Ghi lại endpoint public, sơ đồ deployment, chi phí cơ bản và quy trình cài đặt/khôi phục.
-
-### Ưu tiên 2: Thiết kế autoscaling worker
-
-- Dùng queue depth và đặc biệt ApproximateAgeOfOldestMessage làm tín hiệu nhu cầu; đặt min/max capacity, cooldown và ngưỡng scale-in/out.
-- Triển khai worker trên nền tảng hỗ trợ Docker daemon an toàn. Có thể đánh giá EC2 Auto Scaling/ECS EC2 capacity provider cho worker; cần kiểm thử tương thích sandbox trước khi chọn.
-- Phát telemetry theo worker ID, queue age/depth, thời gian xử lý, lỗi, CPU/RAM và replica count.
-- Ghi sự kiện scale, desired/current capacity và nguyên nhân để dashboard/báo cáo đánh giá được.
-- Giữ API/database tách khỏi quyền Docker socket của worker.
-
-### Ưu tiên 3: Khép các thiếu hụt chức năng
-
-- Bổ sung structured judge context cho AI: problem statement, trạng thái testcase, compile/runtime error, giới hạn và metrics cần thiết; không gửi hidden expected output hoặc dữ liệu nhạy cảm không cần thiết.
-- Lập benchmark AI với lỗi đã biết, rubric và review thủ công.
-- Quyết định chính sách hidden tests sau khi chấm; hiện detail endpoint trả chi tiết hidden testcase sau khi toàn bộ testcase đạt.
-- Xác định UX khi output vượt ngưỡng; trả mã lỗi riêng và chấm dứt tiến trình đúng cách.
-- Xác minh seccomp profile đang áp dụng; nếu cần, đóng gói profile rõ ràng và tạo test thử hành vi syscall bị từ chối.
-
-### Ưu tiên 4: Đo kiểm và hoàn thiện báo cáo
-
-- Tạo kịch bản tải tăng/giảm và burst; đo p50/p95 latency, queue wait, throughput, failure rate, thời gian scale-out/scale-in, CPU/RAM và chi phí.
-- Kiểm tra TLE/MLE, fork bomb/PID limit, output flood, network access, filesystem và syscall restrictions; ghi lại môi trường/kernel/runtime.
-- Thực hiện usability study nhỏ nếu có người học tham gia.
-- Tổng hợp kết quả thật, cấu hình thử nghiệm, số lần chạy và giới hạn; tách test local, AWS SQS smoke và production public deployment.
-
-## Nguồn đã đối chiếu trong repository
-
-- backend/README.md — kiến trúc, chức năng backend, scripts và các kiểm thử được ghi nhận.
-- DOCKER.md — Compose, AWS SQS, deploy, backup, integration smoke và giới hạn vận hành.
-- SUBMISSION_FLOWS.md — request/response và ba luồng chạy/nộp.
-- backend/src/services/ai.service.ts — nội dung gửi tới AI provider.
-- backend/src/services/dashboard.service.ts và worker-monitor.service.ts — dữ liệu dashboard/heartbeat.
-- backend/src/services/outbox.service.ts — retry, lease và deadline reconciliation.
-- sandbox/worker/internal/executor/docker_runtime.go — cấu hình sandbox, metrics cgroup và output limit.
-- docker-compose.yml — số lượng service chính và cách khởi động worker hiện tại.
-
+- [README.md](README.md) — giới thiệu và hướng dẫn thành viên chạy hệ thống.
+- [DOCKER.md](DOCKER.md) — Compose, AWS SQS, migration, backup/restore và kiểm thử local.
+- [DEPLOYMENT_PLAN.md](DEPLOYMENT_PLAN.md) — kiến trúc cloud đề xuất và tiêu chí nghiệm thu.
+- [SUBMISSION_FLOWS.md](SUBMISSION_FLOWS.md) — request, response và luồng chạy/nộp bài.
+- [backend/README.md](backend/README.md) — kiến trúc và trách nhiệm các tầng backend.
+- `backend/tests/` — test HTTP, middleware, controller, service và integration có điều kiện.
+- `sandbox/worker/internal/executor/` và `sandbox/worker/internal/matcher/` — runtime sandbox và so sánh kết quả.
+- `docker/` — script deploy, backup, smoke, reliability và integration stack cô lập.
