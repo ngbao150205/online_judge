@@ -6,10 +6,8 @@ import {
   BookOpen, 
   ArrowRight, 
   Loader2, 
-  Sparkles, 
   Layers, 
   AlertCircle, 
-  Code2, 
   Search,
   ChevronLeft, 
   ChevronRight 

@@ -88,7 +88,7 @@ export const AdminProblems: React.FC = () => {
         const categoriesRes = await axios.get(`${API_BASE}/admin/categories`);
         const rawCategories = categoriesRes.data?.data || categoriesRes.data;
         setCategories(Array.isArray(rawCategories) ? rawCategories : []);
-      } catch (catErr) {
+      } catch {
         console.warn('Chưa tải được danh mục (Có thể chưa tạo API categories)');
       }
 
@@ -237,7 +237,7 @@ export const AdminProblems: React.FC = () => {
       }
 
       setIsModalOpen(true);
-    } catch (error) {
+    } catch {
       alert(t('Không thể tải chi tiết bài tập để sửa!', 'Unable to load problem details for editing!'));
     }
   };

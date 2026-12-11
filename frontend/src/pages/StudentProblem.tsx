@@ -1,10 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { 
   CheckCircle2, 
-  FileCode2, 
   Loader2, 
   Search, 
-  Code2, 
   ChevronLeft,
   ChevronRight
 } from 'lucide-react';
@@ -51,7 +49,6 @@ export const StudentProblem: React.FC = () => {
   };
   const [problems, setProblems] = useState<StudentProblem[]>([]);
   const [categories, setCategories] = useState<any[]>([]);
-  const [stats, setStats] = useState({ solvedCount: 0, totalProblems: 0, totalSubmissions: 0 });
   const [loading, setLoading] = useState(true);
 
   // Bộ lọc bài tập
@@ -86,15 +83,6 @@ export const StudentProblem: React.FC = () => {
           const probList = Array.isArray(payload) ? payload : payload.problems || [];
           setProblems(probList);
           
-          const solved =
-          probList.filter(
-            (p: StudentProblem) => p.isSolved
-          ).length;
-          setStats({
-            solvedCount: solved,
-            totalProblems: probList.length,
-            totalSubmissions: 0,
-          });
         }
       } catch (error) {
         console.error('Lỗi khi tải danh sách bài tập:', error);

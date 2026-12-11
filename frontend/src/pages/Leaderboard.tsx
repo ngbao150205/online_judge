@@ -2,8 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Trophy,
   Star,
-  Medal,
-  Award,
   Search,
   Loader2,
   AlertCircle

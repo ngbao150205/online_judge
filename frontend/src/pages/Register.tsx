@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowLeft, User, Mail, Lock, UserPlus, Loader2, AlertCircle, X } from 'lucide-react';
+import { User, Mail, Lock, Loader2, AlertCircle, X } from 'lucide-react';
 import api from '../services/api';
 import { useLanguage } from '../context/LanguageContext';
 

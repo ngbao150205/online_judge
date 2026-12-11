@@ -80,7 +80,7 @@ export const ProblemAdminManager: React.FC = () => {
         { isActive: !problem.isActive },
       );
       fetchProblems();
-    } catch (error) {
+    } catch {
       alert('Không thể cập nhật trạng thái');
     }
   };
@@ -90,7 +90,7 @@ export const ProblemAdminManager: React.FC = () => {
     try {
       await axios.delete(`${API_BASE_URL}/v1/admin/problems/${id}`);
       fetchProblems();
-    } catch (error) {
+    } catch {
       alert('Lỗi khi xóa bài tập');
     }
   };
