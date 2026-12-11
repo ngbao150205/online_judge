@@ -12,7 +12,6 @@ import { useLanguage } from '../../../context/LanguageContext';
 
 import type {
   Problem,
-  SubmissionResult,
   WorkspaceTab,
 } from '../types';
 

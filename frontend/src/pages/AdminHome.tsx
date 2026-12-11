@@ -9,8 +9,6 @@ import {
   Activity, 
   AlertTriangle, 
   RefreshCw, 
-  Route,
-  Database,
   CheckCircle2,
   Info
 } from 'lucide-react';

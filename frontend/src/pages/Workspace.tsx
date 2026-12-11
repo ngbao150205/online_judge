@@ -215,13 +215,6 @@ export const Workspace: React.FC = () => {
             if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
 
             const resultDetail = pollData.data;
-            const stdoutContent =
-              resultDetail.stdout ??
-              resultDetail.output ??
-              resultDetail.stderr ??
-              resultDetail.error ??
-              '(Không có output)';
-
             setRunResult({
               status: resultDetail.status || 'SUCCESS',
               stdout:
