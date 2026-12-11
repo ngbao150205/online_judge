@@ -31,10 +31,15 @@ skills-lock.json
 
 # Private certificates and keys
 *.pem
+!backend/certs/ap-southeast-1-bundle.pem
 *.p12
+
 
 # Terraform local state and plans
 .terraform/
 *.tfstate
 *.tfstate.*
 *.tfplan
+
+# Public AWS RDS CA bundle
+!backend/certs/ap-southeast-1-bundle.pem

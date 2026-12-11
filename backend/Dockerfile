@@ -31,6 +31,8 @@ COPY --from=build --chown=node:node /app/prisma ./prisma
 COPY --from=build --chown=node:node /app/prisma.config.ts ./prisma.config.ts
 COPY --chown=node:node package.json ./package.json
 COPY --chown=node:node docker-entrypoint.sh ./docker-entrypoint.sh
+COPY --chown=node:node certs/ap-southeast-1-bundle.pem /app/certs/ap-southeast-1-bundle.pem
+ENV NODE_EXTRA_CA_CERTS=/app/certs/ap-southeast-1-bundle.pem
 USER node
 EXPOSE 5001
 ENTRYPOINT ["sh", "/app/docker-entrypoint.sh"]
