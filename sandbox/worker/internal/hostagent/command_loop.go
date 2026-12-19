@@ -1,0 +1,177 @@
+package hostagent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	CommandTypeCancelBuild = "CANCEL_BUILD"
+	defaultPollLimit       = 10
+	defaultPollInterval    = 2 * time.Second
+)
+
+// CommandClient abstracts BackendControlClient command endpoints for polling, ack, and settlement reporting.
+type CommandClient interface {
+	PollCommands(ctx context.Context, request CommandsPollRequest) (CommandsPollResponse, error)
+	AckCommand(ctx context.Context, commandID string, request CommandAckRequest) (CommandAckResponse, error)
+	ReportCommandSettlement(ctx context.Context, commandID string, request CommandSettlementReportRequest) (CommandSettlementReportResponse, error)
+}
+
+// SettlementEvidence holds the verified local cleanup evidence produced after executing CANCEL_BUILD.
+type SettlementEvidence struct {
+	DigestHex string
+	Reference string
+}
+
+// CancelBuildHandler stops/fences the local build attempt, cleans resources, and returns settlement evidence.
+type CancelBuildHandler func(ctx context.Context, cmd HostAgentCommand) (SettlementEvidence, error)
+
+// CommandLoopConfig configures the Host Agent CANCEL_BUILD command loop.
+type CommandLoopConfig struct {
+	Client        CommandClient
+	FencingEpoch  string
+	InitialCursor string
+	PollLimit     int
+	PollInterval  time.Duration
+	Handler       CancelBuildHandler
+}
+
+// CommandLoop polls CANCEL_BUILD commands from the Backend, acknowledges them, invokes the local handler,
+// reports settlement evidence, and advances the cursor only after each command completes safely.
+type CommandLoop struct {
+	client       CommandClient
+	fencingEpoch string
+	pollLimit    int
+	pollInterval time.Duration
+	handler      CancelBuildHandler
+
+	mu     sync.RWMutex
+	cursor string
+}
+
+func NewCommandLoop(cfg CommandLoopConfig) (*CommandLoop, error) {
+	if cfg.Client == nil {
+		return nil, errors.New("command loop client is required")
+	}
+	if cfg.Handler == nil {
+		return nil, errors.New("command loop handler is required")
+	}
+	epoch := strings.TrimSpace(cfg.FencingEpoch)
+	if !canonicalPositiveDecimal(epoch) {
+		return nil, fmt.Errorf("invalid fencingEpoch: %q", cfg.FencingEpoch)
+	}
+	cursor := strings.TrimSpace(cfg.InitialCursor)
+	if cursor == "" {
+		cursor = "0"
+	}
+	if !canonicalNonNegativeDecimal(cursor) {
+		return nil, fmt.Errorf("invalid initial cursor: %q", cfg.InitialCursor)
+	}
+	limit := cfg.PollLimit
+	if limit <= 0 {
+		limit = defaultPollLimit
+	}
+	interval := cfg.PollInterval
+	if interval <= 0 {
+		interval = defaultPollInterval
+	}
+	return &CommandLoop{
+		client:       cfg.Client,
+		fencingEpoch: epoch,
+		pollLimit:    limit,
+		pollInterval: interval,
+		handler:      cfg.Handler,
+		cursor:       cursor,
+	}, nil
+}
+
+func (l *CommandLoop) Cursor() string {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.cursor
+}
+
+func (l *CommandLoop) setCursor(next string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.cursor = next
+}
+
+// RunOnce executes a single poll -> ack -> handle -> settlement-report cycle.
+// It fails closed: if any command fails, the cursor is not advanced past that command.
+func (l *CommandLoop) RunOnce(ctx context.Context) (int, error) {
+	after := l.Cursor()
+	resp, err := l.client.PollCommands(ctx, CommandsPollRequest{
+		FencingEpoch: l.fencingEpoch,
+		AfterCursor:  after,
+		Limit:        l.pollLimit,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("poll commands: %w", err)
+	}
+
+	processed := 0
+	for _, cmd := range resp.Commands {
+		if cmd.CommandType != CommandTypeCancelBuild {
+			return processed, fmt.Errorf("unsupported command type %q for command %s", cmd.CommandType, cmd.CommandID)
+		}
+		if _, err := l.client.AckCommand(ctx, cmd.CommandID, CommandAckRequest{
+			FencingEpoch: l.fencingEpoch,
+		}); err != nil {
+			return processed, fmt.Errorf("ack command %s: %w", cmd.CommandID, err)
+		}
+
+		evidence, err := l.handler(ctx, cmd)
+		if err != nil {
+			return processed, fmt.Errorf("handle CANCEL_BUILD %s: %w", cmd.CommandID, err)
+		}
+		digest := strings.TrimSpace(evidence.DigestHex)
+		ref := strings.TrimSpace(evidence.Reference)
+		if digest == "" || ref == "" {
+			return processed, fmt.Errorf("empty settlement evidence for command %s", cmd.CommandID)
+		}
+
+		if _, err := l.client.ReportCommandSettlement(ctx, cmd.CommandID, CommandSettlementReportRequest{
+			FencingEpoch:      l.fencingEpoch,
+			EvidenceDigestHex: digest,
+			EvidenceReference: ref,
+		}); err != nil {
+			return processed, fmt.Errorf("report settlement for command %s: %w", cmd.CommandID, err)
+		}
+
+		processed++
+		if canonicalNonNegativeDecimal(cmd.CommandCursor) {
+			l.setCursor(cmd.CommandCursor)
+		}
+	}
+
+	if resp.NextCursor != "" && canonicalNonNegativeDecimal(resp.NextCursor) {
+		l.setCursor(resp.NextCursor)
+	}
+	return processed, nil
+}
+
+// Run polls continuously until ctx is cancelled. Transient cycle errors are returned to onError if provided.
+func (l *CommandLoop) Run(ctx context.Context, onError func(error)) error {
+	if _, err := l.RunOnce(ctx); err != nil && ctx.Err() == nil && onError != nil {
+		onError(err)
+	}
+	ticker := time.NewTicker(l.pollInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			if _, err := l.RunOnce(ctx); err != nil && ctx.Err() == nil && onError != nil {
+				onError(err)
+			}
+		}
+	}
+}
