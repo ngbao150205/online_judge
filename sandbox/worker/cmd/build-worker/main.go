@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	workerv1 "kltn-worker/gen/judge/worker/v1"
+	"kltn-worker/internal/build"
 )
 
 type config struct {
@@ -61,6 +62,9 @@ type attemptOutcome struct {
 	LeaseID     string `json:"leaseId"`
 	SourceHash  string `json:"sourceHash"`
 	Renewals    uint64 `json:"renewals"`
+	WorkspaceID string `json:"workspaceId,omitempty"`
+	RunID       string `json:"runId,omitempty"`
+	BuildStatus string `json:"buildStatus,omitempty"`
 }
 
 func parseFlags() (config, attemptParams) {
@@ -165,6 +169,8 @@ func verifySourceDigest(payload []byte, expectedHex string) (string, error) {
 func executeAttempt(
 	ctx context.Context,
 	client workerv1.WorkerGatewayClient,
+	hostAgent *hostAgentClient,
+	workerBootID string,
 	connection *workerv1.ConnectionMetadata,
 	attempt attemptParams,
 	renewInterval time.Duration,
@@ -246,7 +252,7 @@ func executeAttempt(
 		return attemptOutcome{}, errors.New("build input omitted language or immutable_config")
 	}
 
-	return attemptOutcome{
+	outcome := attemptOutcome{
 		ExecutionID: attempt.executionID,
 		BuildJobID:  attempt.buildJobID,
 		AttemptID:   attempt.attemptID,
@@ -254,7 +260,62 @@ func executeAttempt(
 		LeaseID:     claim.GetLeaseId(),
 		SourceHash:  actualHash,
 		Renewals:    renewals,
-	}, nil
+	}
+
+	backendInput := buildBackendInput(attempt, inputResp)
+	if _, err := build.ValidateBuildInput(backendInput); err != nil {
+		return attemptOutcome{}, fmt.Errorf("validate backend build input: %w", err)
+	}
+
+	if hostAgent != nil {
+		identity := backendInput.ClaimedAttempt
+		ws, err := hostAgent.AcquireWorkspace(ctx, fmt.Sprintf("bw-acq-%s", attempt.attemptID), identity, AcquireWorkspaceRequest{
+			WorkerBootID:        workerBootID,
+			LeaseToken:          claim.GetLeaseToken(),
+			QuotaPolicy:         "default",
+			RequestedLimitBytes: "134217728",
+			ToolchainPolicy:     attempt.targetProfile,
+		})
+		if err != nil {
+			return attemptOutcome{}, err
+		}
+		outcome.WorkspaceID = ws.WorkspaceID
+		releaseReason := "BUILD_FAILED"
+		defer func() {
+			relCtx, cancelRel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancelRel()
+			_ = hostAgent.ReleaseWorkspace(relCtx, fmt.Sprintf("bw-rel-%s", attempt.attemptID), identity, ws.WorkspaceID, releaseReason)
+		}()
+
+		run, err := hostAgent.RunBuild(ctx, fmt.Sprintf("bw-run-%s", attempt.attemptID), identity, RunBuildRequest{
+			WorkerBootID:       workerBootID,
+			WorkspaceID:        ws.WorkspaceID,
+			LeaseToken:         claim.GetLeaseToken(),
+			ToolchainProfile:   attempt.targetProfile,
+			ResourcePolicyID:   "default",
+			SourceRelativePath: "main",
+			SourceSHA256:       actualHash,
+			Deadline:           time.Now().Add(2 * time.Minute).UTC().Format(time.RFC3339),
+		})
+		if err != nil {
+			return attemptOutcome{}, err
+		}
+		outcome.RunID = run.RunID
+
+		res, err := hostAgent.GetBuildResult(ctx, fmt.Sprintf("bw-res-%s", attempt.attemptID), identity, ws.WorkspaceID, run.RunID)
+		if err != nil {
+			cancelCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = hostAgent.CancelBuild(cancelCtx, fmt.Sprintf("bw-cancel-%s", attempt.attemptID), identity, ws.WorkspaceID, run.RunID, fmt.Sprintf("cancel-%s", attempt.attemptID), "WORKER_ABORT")
+			return attemptOutcome{}, err
+		}
+		outcome.BuildStatus = res.Status
+		if res.Status == "SUCCEEDED" {
+			releaseReason = "BUILD_COMPLETE"
+		}
+	}
+
+	return outcome, nil
 }
 
 func run() error {
@@ -328,7 +389,11 @@ func run() error {
 	}
 
 	if attempt.attemptID != "" {
-		outcome, err := executeAttempt(ctx, client, ack.GetConnection(), attempt, cfg.leaseRenewInterval)
+		hostAgent, err := newHostAgentClient(cfg.hostAgentSocket, cfg.workerID, 15*time.Second)
+		if err != nil {
+			return err
+		}
+		outcome, err := executeAttempt(ctx, client, hostAgent, cfg.bootID, ack.GetConnection(), attempt, cfg.leaseRenewInterval)
 		if err != nil {
 			return err
 		}

@@ -61,3 +61,19 @@ func TestVerifySourceDigest(t *testing.T) {
 		t.Fatal("expected mismatch error for wrong digest")
 	}
 }
+
+func TestBuildBackendInputAndHostAgentClient(t *testing.T) {
+	if _, err := newHostAgentClient("", "worker-1", time.Second); err == nil {
+		t.Fatal("expected error when socket path is empty")
+	}
+	if _, err := newHostAgentClient("/tmp/ha.sock", "", time.Second); err == nil {
+		t.Fatal("expected error when worker id is empty")
+	}
+	client, err := newHostAgentClient("/tmp/ha.sock", "worker-1", 2*time.Second)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if client.workerID != "worker-1" || client.socketPath != "/tmp/ha.sock" {
+		t.Fatalf("unexpected client state: %+v", client)
+	}
+}
