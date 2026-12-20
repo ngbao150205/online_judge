@@ -1,0 +1,224 @@
+package build
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// OCIMount describes a single container mount entry.
+type OCIMount struct {
+	Destination string
+	Source      string
+	Type        string
+	Options     []string
+}
+
+// OCILinuxResources captures cgroup v2 isolation limits.
+type OCILinuxResources struct {
+	MemoryLimitBytes int64
+	MemorySwapBytes  int64
+	PidsLimit        int64
+	CPUQuotaMicros   int64
+	CPUPeriodMicros  int64
+}
+
+// OCISpec is a minimal, SDK-independent OCI runtime specification for build sandboxes.
+type OCISpec struct {
+	ContainerID     string
+	ImageRef        string
+	Args            []string
+	Env             []string
+	WorkingDir      string
+	ReadOnlyRootFS  bool
+	DisableNetwork  bool
+	NoNewPrivileges bool
+	Namespaces      []string
+	Mounts          []OCIMount
+	Resources       OCILinuxResources
+}
+
+// ContainerdTaskResult reports the outcome of a finished containerd task.
+type ContainerdTaskResult struct {
+	ExitCode   uint32
+	OOMKilled  bool
+	Duration   time.Duration
+	CPUTimeMs  uint64
+	Stdout     string
+	Stderr     string
+	TimedOut   bool
+	Cancelled  bool
+}
+
+// ContainerdClient abstracts the real containerd gRPC client so lifecycle
+// orchestration can be tested on macOS without a running containerd daemon.
+type ContainerdClient interface {
+	EnsureImage(ctx context.Context, imageRef string) error
+	CreateContainer(ctx context.Context, spec OCISpec, snapshotter, runtimeClass string) error
+	RunTask(ctx context.Context, containerID string) (ContainerdTaskResult, error)
+	KillTask(ctx context.Context, containerID string) error
+	DeleteContainer(ctx context.Context, containerID string) error
+}
+
+// BuildOCISpec constructs a hardened, cgroup-v2 OCI spec for a build attempt.
+func BuildOCISpec(prep RuntimePrepareSpec, input Input, imageRef, workspaceDir string) (OCISpec, error) {
+	if prep.Attempt.BuildAttemptID == "" || prep.Attempt.ExecutionID == "" || prep.Attempt.Generation == 0 {
+		return OCISpec{}, errors.New("invalid attempt identity for OCI spec")
+	}
+	imageRef = strings.TrimSpace(imageRef)
+	if imageRef == "" {
+		return OCISpec{}, errors.New("image reference is required for OCI spec")
+	}
+	if !prep.ReadOnlyRootFS {
+		return OCISpec{}, errors.New("OCI build spec requires read-only rootfs")
+	}
+	if !prep.DisableNetwork {
+		return OCISpec{}, errors.New("OCI build spec requires disabled network")
+	}
+	if prep.MemoryLimitMiB == 0 {
+		return OCISpec{}, errors.New("OCI build spec requires positive memory limit")
+	}
+
+	memBytes := int64(prep.MemoryLimitMiB) * 1024 * 1024
+	pids := prep.PidsLimit
+	if pids <= 0 {
+		pids = 64
+	}
+	cpuPeriod := prep.CPUPeriodMicros
+	if cpuPeriod <= 0 {
+		cpuPeriod = 100000
+	}
+	cpuQuota := prep.CPUQuotaMicros
+	if cpuQuota <= 0 {
+		cpuQuota = 100000
+	}
+
+	containerID := fmt.Sprintf("build-%s-g%d", prep.Attempt.BuildAttemptID, prep.Attempt.Generation)
+	if workspaceDir == "" {
+		workspaceDir = filepath.Join("/var/lib/kltn-build/workspaces", prep.Attempt.BuildAttemptID)
+	}
+
+	return OCISpec{
+		ContainerID:     containerID,
+		ImageRef:        imageRef,
+		Args:            []string{"/bin/sh", "-c", "true"},
+		Env:             []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
+		WorkingDir:      "/workspace",
+		ReadOnlyRootFS:  true,
+		DisableNetwork:  true,
+		NoNewPrivileges: true,
+		Namespaces:      []string{"pid", "ipc", "uts", "mount", "network", "cgroup"},
+		Mounts: []OCIMount{
+			{
+				Destination: "/workspace",
+				Source:      workspaceDir,
+				Type:        "bind",
+				Options:     []string{"rbind", "rw", "nosuid", "nodev"},
+			},
+			{
+				Destination: "/tmp",
+				Source:      "tmpfs",
+				Type:        "tmpfs",
+				Options:     []string{"rw", "nosuid", "nodev", "noexec", "size=64m"},
+			},
+		},
+		Resources: OCILinuxResources{
+			MemoryLimitBytes: memBytes,
+			MemorySwapBytes:  memBytes, // disable swap
+			PidsLimit:        pids,
+			CPUQuotaMicros:   cpuQuota,
+			CPUPeriodMicros:  cpuPeriod,
+		},
+	}, nil
+}
+
+// RunBuildWithClient executes a build attempt through the injected ContainerdClient.
+func (r *ContainerdSandboxRuntime) RunBuildWithClient(
+	ctx context.Context,
+	client ContainerdClient,
+	prep RuntimePrepareSpec,
+	input Input,
+	imageRef, workspaceDir string,
+) (res SandboxResult) {
+	identity := AttemptIdentity{
+		ExecutionID:    input.ExecutionID,
+		BuildJobID:     input.BuildJobID,
+		BuildAttemptID: input.BuildAttemptID,
+		Generation:     input.Generation,
+	}
+	res = SandboxResult{
+		Evidence: TerminationEvidence{Attempt: identity},
+		ContainerEvidence: ContainerEvidence{
+			Attempt:         identity,
+			RuntimeIdentity: string(RuntimeKindContainerd),
+		},
+	}
+
+	if client == nil {
+		res.InfrastructureErrorCode = "CONTAINERD_CLIENT_UNAVAILABLE"
+		return res
+	}
+	if err := r.Prepare(ctx, prep); err != nil {
+		res.ConfigurationErrorCode = "CONTAINERD_PREPARE_FAILED"
+		return res
+	}
+
+	spec, err := BuildOCISpec(prep, input, imageRef, workspaceDir)
+	if err != nil {
+		res.ConfigurationErrorCode = "CONTAINERD_OCI_SPEC_INVALID"
+		return res
+	}
+	res.ContainerEvidence.ContainerID = spec.ContainerID
+	res.ContainerEvidence.ContainerName = spec.ContainerID
+
+	if err := client.EnsureImage(ctx, spec.ImageRef); err != nil {
+		res.InfrastructureErrorCode = "CONTAINERD_IMAGE_ERROR"
+		return res
+	}
+	if err := client.CreateContainer(ctx, spec, r.cfg.Snapshotter, r.cfg.RuntimeClass); err != nil {
+		res.InfrastructureErrorCode = "CONTAINERD_CREATE_FAILED"
+		return res
+	}
+	res.ContainerEvidence.Created = true
+	defer func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := client.DeleteContainer(cleanCtx, spec.ContainerID); err == nil {
+			res.ContainerEvidence.Removed = true
+		} else if res.ContainerEvidence.CleanupFailureCode == "" {
+			res.ContainerEvidence.CleanupFailureCode = "CONTAINERD_DELETE_FAILED"
+		}
+	}()
+
+	res.Evidence.ProcessStarted = true
+	res.ContainerEvidence.Started = true
+	taskRes, err := client.RunTask(ctx, spec.ContainerID)
+	if err != nil {
+		_ = client.KillTask(context.Background(), spec.ContainerID)
+		res.InfrastructureErrorCode = "CONTAINERD_TASK_FAILED"
+		return res
+	}
+
+	res.Evidence.ProcessExited = true
+	res.Evidence.TerminationObserved = true
+	res.Evidence.DurationNanos = taskRes.Duration.Nanoseconds()
+	res.ContainerEvidence.TerminationVerified = true
+	res.ContainerEvidence.CPUTimeMs = taskRes.CPUTimeMs
+	res.Output = ProcessOutput{Stdout: []byte(taskRes.Stdout), Stderr: []byte(taskRes.Stderr)}
+
+	switch {
+	case taskRes.TimedOut:
+		res.Evidence.Reason = TerminationBuildTimeout
+		res.BuildTimeoutCode = "BUILD_TIMEOUT"
+	case taskRes.Cancelled:
+		res.Evidence.Reason = TerminationCancelled
+	case taskRes.OOMKilled:
+		res.InfrastructureErrorCode = "BUILD_OOM_KILLED"
+	case taskRes.ExitCode != 0:
+		res.CompilerRejected = true
+	}
+	return res
+}
