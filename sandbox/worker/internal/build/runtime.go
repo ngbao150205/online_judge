@@ -73,10 +73,15 @@ func (r *DockerSandboxRuntime) Cleanup(_ context.Context, attempt AttemptIdentit
 
 // ContainerdConfig holds production containerd runtime settings for Linux/EKS.
 type ContainerdConfig struct {
-	SocketPath   string
-	Namespace    string
-	Snapshotter  string
-	RuntimeClass string
+	SocketPath    string
+	Namespace     string
+	Snapshotter   string
+	RuntimeClass  string
+	Client        ContainerdClient
+	ImageRef      string
+	WorkspaceRoot string
+	MemoryLimitMiB uint64
+	PidsLimit     int64
 }
 
 // ContainerdSandboxRuntime is the P3 Linux/containerd implementation skeleton.
@@ -120,18 +125,44 @@ func (r *ContainerdSandboxRuntime) Prepare(_ context.Context, spec RuntimePrepar
 	return nil
 }
 
-func (r *ContainerdSandboxRuntime) RunBuild(_ context.Context, input Input) SandboxResult {
-	return SandboxResult{
-		InfrastructureErrorCode: "CONTAINERD_RUNTIME_NOT_IMPLEMENTED",
-		Evidence: TerminationEvidence{
-			Attempt: AttemptIdentity{
-				ExecutionID:    input.ExecutionID,
-				BuildJobID:     input.BuildJobID,
-				BuildAttemptID: input.BuildAttemptID,
-				Generation:     input.Generation,
+func (r *ContainerdSandboxRuntime) RunBuild(ctx context.Context, input Input) SandboxResult {
+	if r.cfg.Client == nil {
+		return SandboxResult{
+			InfrastructureErrorCode: "CONTAINERD_RUNTIME_NOT_IMPLEMENTED",
+			Evidence: TerminationEvidence{
+				Attempt: AttemptIdentity{
+					ExecutionID:    input.ExecutionID,
+					BuildJobID:     input.BuildJobID,
+					BuildAttemptID: input.BuildAttemptID,
+					Generation:     input.Generation,
+				},
 			},
-		},
+		}
 	}
+
+	memMiB := r.cfg.MemoryLimitMiB
+	if memMiB == 0 {
+		memMiB = 512
+	}
+	prep := RuntimePrepareSpec{
+		Attempt: AttemptIdentity{
+			ExecutionID:    input.ExecutionID,
+			BuildJobID:     input.BuildJobID,
+			BuildAttemptID: input.BuildAttemptID,
+			Generation:     input.Generation,
+		},
+		TargetProfile:  input.Profile,
+		ReadOnlyRootFS: true,
+		DisableNetwork: true,
+		MemoryLimitMiB: memMiB,
+		PidsLimit:      r.cfg.PidsLimit,
+	}
+
+	workspaceDir := ""
+	if r.cfg.WorkspaceRoot != "" {
+		workspaceDir = r.cfg.WorkspaceRoot + "/" + input.BuildAttemptID
+	}
+	return r.RunBuildWithClient(ctx, r.cfg.Client, prep, input, r.cfg.ImageRef, workspaceDir)
 }
 
 func (r *ContainerdSandboxRuntime) Cleanup(_ context.Context, attempt AttemptIdentity) error {
