@@ -89,3 +89,59 @@ func TestBuildOCISpecAndRunBuildWithClient(t *testing.T) {
 		t.Fatalf("expected 4 lifecycle events, got %d (%v)", len(fake.events), fake.events)
 	}
 }
+
+func TestContainerdSandboxRuntimeRunBuild(t *testing.T) {
+	input := Input{
+		ExecutionID:    "11111111-1111-4111-8111-111111111111",
+		BuildJobID:     "22222222-2222-4222-8222-222222222222",
+		BuildAttemptID: "33333333-3333-4333-8333-333333333333",
+		Generation:     1,
+		Profile:        "cpp20",
+	}
+
+	t.Run("nil client returns not implemented", func(t *testing.T) {
+		rt, err := NewContainerdSandboxRuntime(ContainerdConfig{
+			SocketPath: "/run/containerd/containerd.sock",
+			Namespace:  "kltn-build",
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		res := rt.RunBuild(context.Background(), input)
+		if res.InfrastructureErrorCode != "CONTAINERD_RUNTIME_NOT_IMPLEMENTED" {
+			t.Fatalf("expected CONTAINERD_RUNTIME_NOT_IMPLEMENTED, got %q", res.InfrastructureErrorCode)
+		}
+	})
+
+	t.Run("injected client delegates through BuildSandbox", func(t *testing.T) {
+		fake := &fakeContainerdClient{
+			result: ContainerdTaskResult{ExitCode: 0, Duration: 50 * time.Millisecond, CPUTimeMs: 25},
+		}
+		rt, err := NewContainerdSandboxRuntime(ContainerdConfig{
+			SocketPath:     "/run/containerd/containerd.sock",
+			Namespace:      "kltn-build",
+			Client:         fake,
+			ImageRef:       "ghcr.io/kltn/cpp20:latest",
+			WorkspaceRoot:  "/var/lib/kltn-build/workspaces",
+			MemoryLimitMiB: 512,
+			PidsLimit:      64,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		var sandbox BuildSandbox = rt
+		res := sandbox.RunBuild(context.Background(), input)
+		if res.InfrastructureErrorCode != "" || res.ConfigurationErrorCode != "" {
+			t.Fatalf("unexpected errors: infra=%q cfg=%q", res.InfrastructureErrorCode, res.ConfigurationErrorCode)
+		}
+		if !res.ContainerEvidence.Created || !res.ContainerEvidence.Started || !res.ContainerEvidence.Removed {
+			t.Fatalf("expected full lifecycle evidence, got %+v", res.ContainerEvidence)
+		}
+		if fake.lastSpec.Resources.MemoryLimitBytes != 512*1024*1024 || fake.lastSpec.Resources.PidsLimit != 64 {
+			t.Fatalf("unexpected resource limits: %+v", fake.lastSpec.Resources)
+		}
+		if len(fake.lastSpec.Mounts) == 0 || fake.lastSpec.Mounts[0].Source != "/var/lib/kltn-build/workspaces/"+input.BuildAttemptID {
+			t.Fatalf("unexpected workspace mount: %+v", fake.lastSpec.Mounts)
+		}
+	})
+}
