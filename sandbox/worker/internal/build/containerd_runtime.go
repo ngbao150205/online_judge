@@ -101,12 +101,27 @@ func BuildOCISpec(prep RuntimePrepareSpec, input Input, imageRef, workspaceDir s
 		workspaceDir = filepath.Join("/var/lib/kltn-build/workspaces", prep.Attempt.BuildAttemptID)
 	}
 
+	args := []string{"/bin/sh", "-c", "true"}
+	if input.Plan.Executable != "" {
+		args = make([]string, 0, 1+len(input.Plan.Arguments))
+		args = append(args, input.Plan.Executable)
+		args = append(args, input.Plan.Arguments...)
+	}
+	env := []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+	if len(input.Plan.Environment) > 0 {
+		env = append([]string(nil), input.Plan.Environment...)
+	}
+	workDir := "/workspace"
+	if strings.TrimSpace(input.Plan.WorkingDirectory) != "" {
+		workDir = strings.TrimSpace(input.Plan.WorkingDirectory)
+	}
+
 	return OCISpec{
 		ContainerID:     containerID,
 		ImageRef:        imageRef,
-		Args:            []string{"/bin/sh", "-c", "true"},
-		Env:             []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
-		WorkingDir:      "/workspace",
+		Args:            args,
+		Env:             env,
+		WorkingDir:      workDir,
 		ReadOnlyRootFS:  true,
 		DisableNetwork:  true,
 		NoNewPrivileges: true,

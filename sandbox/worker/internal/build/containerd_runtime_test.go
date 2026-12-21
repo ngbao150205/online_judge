@@ -145,3 +145,45 @@ func TestContainerdSandboxRuntimeRunBuild(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildOCISpecUsesInputPlan(t *testing.T) {
+	prep := RuntimePrepareSpec{
+		Attempt: AttemptIdentity{
+			ExecutionID:    "11111111-1111-4111-8111-111111111111",
+			BuildJobID:     "22222222-2222-4222-8222-222222222222",
+			BuildAttemptID: "33333333-3333-4333-8333-333333333333",
+			Generation:     1,
+		},
+		TargetProfile:  "cpp20",
+		ReadOnlyRootFS: true,
+		DisableNetwork: true,
+		MemoryLimitMiB: 256,
+		PidsLimit:      32,
+	}
+	input := Input{
+		ExecutionID:    prep.Attempt.ExecutionID,
+		BuildJobID:     prep.Attempt.BuildJobID,
+		BuildAttemptID: prep.Attempt.BuildAttemptID,
+		Generation:     prep.Attempt.Generation,
+		Plan: BuildPlan{
+			Executable:       "/usr/bin/g++",
+			Arguments:        []string{"-std=c++20", "-O2", "main.cpp", "-o", "main"},
+			Environment:      []string{"LC_ALL=C", "PATH=/usr/bin:/bin"},
+			WorkingDirectory: "/workspace/src",
+		},
+	}
+
+	spec, err := BuildOCISpec(prep, input, "ghcr.io/kltn/cpp20:latest", "/var/lib/kltn-build/ws-plan")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(spec.Args) != 6 || spec.Args[0] != "/usr/bin/g++" || spec.Args[5] != "main" {
+		t.Fatalf("unexpected args from BuildPlan: %+v", spec.Args)
+	}
+	if len(spec.Env) != 2 || spec.Env[0] != "LC_ALL=C" {
+		t.Fatalf("unexpected env from BuildPlan: %+v", spec.Env)
+	}
+	if spec.WorkingDir != "/workspace/src" {
+		t.Fatalf("unexpected workdir from BuildPlan: %q", spec.WorkingDir)
+	}
+}

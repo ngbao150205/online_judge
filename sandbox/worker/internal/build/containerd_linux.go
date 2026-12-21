@@ -142,8 +142,9 @@ func (c *nativeContainerdClient) RunTask(ctx context.Context, containerID string
 		return ContainerdTaskResult{}, fmt.Errorf("load container %s: %w", containerID, err)
 	}
 
-	var stdout, stderr bytes.Buffer
-	task, err := container.NewTask(ctx, cio.NewCreator(cio.WithStreams(nil, &stdout, &stderr)))
+	stdout := &limitedBuffer{max: maxContainerdOutputBytes}
+	stderr := &limitedBuffer{max: maxContainerdOutputBytes}
+	task, err := container.NewTask(ctx, cio.NewCreator(cio.WithStreams(nil, stdout, stderr)))
 	if err != nil {
 		return ContainerdTaskResult{}, fmt.Errorf("create task %s: %w", containerID, err)
 	}
@@ -205,4 +206,28 @@ func (c *nativeContainerdClient) DeleteContainer(ctx context.Context, containerI
 		return err
 	}
 	return container.Delete(ctx, containerd.WithSnapshotCleanup)
+}
+
+const maxContainerdOutputBytes = 1 << 20 // 1 MiB per stream
+
+type limitedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	origLen := len(p)
+	rem := l.max - l.buf.Len()
+	if rem > 0 {
+		if len(p) > rem {
+			p = p[:rem]
+		}
+		_, _ = l.buf.Write(p)
+	}
+	// Always report full bytes consumed so the container pipe never stalls.
+	return origLen, nil
+}
+
+func (l *limitedBuffer) String() string {
+	return l.buf.String()
 }
