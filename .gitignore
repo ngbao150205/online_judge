@@ -10,6 +10,10 @@ node_modules/
 # Build output
 dist/
 build/
+!backend/src/services/build/
+!backend/src/services/build/**
+!sandbox/worker/internal/build/
+!sandbox/worker/internal/build/**
 
 # Logs & System
 *.log
@@ -38,3 +42,8 @@ skills-lock.json
 *.tfstate
 *.tfstate.*
 *.tfplan
+
+# Local VM images, review archives, and private keys
+Ubuntu .utm/
+BE-2.4.2.1-review.tar.gz
+*.key

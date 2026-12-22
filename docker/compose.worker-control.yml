@@ -1,0 +1,43 @@
+# Opt-in mTLS registration-only worker. Use this file only after provisioning the
+# CA and worker certificates; private-key material is bind-mounted read-only.
+services:
+  backend:
+    environment:
+      WORKER_GRPC_ENABLED: "true"
+      WORKER_GRPC_CA_FILE: /run/secrets/worker-ca.pem
+      WORKER_GRPC_TLS_CERT_FILE: /run/secrets/backend-worker-grpc.pem
+      WORKER_GRPC_TLS_KEY_FILE: /run/secrets/backend-worker-grpc-key.pem
+      WORKER_GRPC_TRUST_DOMAIN: ${WORKER_GRPC_TRUST_DOMAIN:?Set WORKER_GRPC_TRUST_DOMAIN}
+    volumes:
+      - ${WORKER_GRPC_CA_SOURCE:?Set WORKER_GRPC_CA_SOURCE}:/run/secrets/worker-ca.pem:ro
+      - ${WORKER_GRPC_SERVER_CERT_SOURCE:?Set WORKER_GRPC_SERVER_CERT_SOURCE}:/run/secrets/backend-worker-grpc.pem:ro
+      - ${WORKER_GRPC_SERVER_KEY_SOURCE:?Set WORKER_GRPC_SERVER_KEY_SOURCE}:/run/secrets/backend-worker-grpc-key.pem:ro
+
+  worker-control:
+    image: judge-sandbox-worker:local
+    profiles: ["worker-control"]
+    entrypoint: ["/usr/local/bin/judge-worker-control"]
+    restart: unless-stopped
+    environment:
+      WORKER_GRPC_TARGET: backend:5002
+      WORKER_GRPC_SERVER_NAME: ${WORKER_GRPC_SERVER_NAME:-backend}
+      WORKER_ID: ${WORKER_ID:?Set provisioned WORKER_ID}
+      WORKER_HOST_IDENTITY: ${WORKER_HOST_IDENTITY:?Set stable WORKER_HOST_IDENTITY}
+      WORKER_POOL: ${WORKER_POOL:?Set WORKER_POOL}
+      WORKER_PROFILE: ${WORKER_PROFILE:?Set WORKER_PROFILE}
+      WORKER_CAPABILITIES_JSON: ${WORKER_CAPABILITIES_JSON:-[]}
+      WORKER_MAX_SLOTS: ${WORKER_MAX_SLOTS:-1}
+      WORKER_CPU_MILLIS: ${WORKER_CPU_MILLIS:-1000}
+      WORKER_MEMORY_BYTES: ${WORKER_MEMORY_BYTES:-1073741824}
+      WORKER_DISK_BYTES: ${WORKER_DISK_BYTES:-1073741824}
+      WORKER_CLIENT_CERT_FILE: /run/secrets/worker-client.pem
+      WORKER_CLIENT_KEY_FILE: /run/secrets/worker-client-key.pem
+      WORKER_SERVER_CA_FILE: /run/secrets/worker-ca.pem
+    volumes:
+      - ${WORKER_GRPC_CA_SOURCE:?Set WORKER_GRPC_CA_SOURCE}:/run/secrets/worker-ca.pem:ro
+      - ${WORKER_CLIENT_CERT_SOURCE:?Set WORKER_CLIENT_CERT_SOURCE}:/run/secrets/worker-client.pem:ro
+      - ${WORKER_CLIENT_KEY_SOURCE:?Set WORKER_CLIENT_KEY_SOURCE}:/run/secrets/worker-client-key.pem:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    stop_grace_period: 15s
