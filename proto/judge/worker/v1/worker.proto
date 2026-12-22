@@ -1,0 +1,148 @@
+syntax = "proto3";
+
+package judge.worker.v1;
+
+option go_package = "kltn-worker/gen/judge/worker/v1;workerv1";
+
+// Control is the authenticated, long-lived worker ownership stream. Runtime and
+// relay are contracts only in BE-2.3.1 and intentionally return UNIMPLEMENTED.
+// Major version mismatches are rejected; minor versions negotiate the highest
+// supported version. Timestamps are lease/telemetry values and never order races.
+// Application frames are bounded to 1 MiB by both Backend and Worker.
+service WorkerGateway {
+  rpc Control(stream WorkerControlFrame) returns (stream BackendControlFrame);
+  rpc Runtime(stream WorkerRuntimeFrame) returns (stream BackendRuntimeFrame);
+  rpc ClaimBuildAttempt(BuildClaimRequest) returns (ClaimResponse);
+  rpc RenewBuildLease(RenewLeaseRequest) returns (LeaseResponse);
+  rpc FetchBuildInput(BuildInputRequest) returns (BuildInputResponse);
+  rpc ClaimInteractiveSession(InteractiveClaimRequest) returns (ClaimResponse);
+  rpc RenewInteractiveLease(RenewLeaseRequest) returns (LeaseResponse);
+}
+
+service BackendWorkerRelay {
+  rpc RouteCommand(RouteCommandRequest) returns (RouteCommandResponse);
+}
+
+enum WorkerPool { POOL_UNSPECIFIED = 0; BUILD = 1; INTERACTIVE = 2; CHECKER = 3; }
+enum WorkerStatus { WORKER_STATUS_UNSPECIFIED = 0; ACTIVE = 1; DRAINING = 2; OFFLINE = 3; DISABLED = 4; }
+enum ClaimDisposition { CLAIM_UNSPECIFIED = 0; CLAIMED = 1; ALREADY_CLAIMED = 2; STALE = 3; GATE_CLOSED = 4; NO_CAPACITY = 5; CONFLICT = 6; }
+enum MessageDisposition { MESSAGE_UNSPECIFIED = 0; ACCEPTED = 1; DUPLICATE = 2; REJECTED = 3; STALE_EPOCH = 4; }
+
+message ConnectionMetadata {
+  string worker_id = 1;
+  string boot_id = 2;
+  uint64 connection_epoch = 3;
+  string backend_instance_id = 4;
+}
+
+message ResourceCapacity {
+  uint32 max_slots = 1;
+  uint32 active_slots = 2;
+  uint64 cpu_millis = 3;
+  uint64 memory_bytes = 4;
+  uint64 disk_bytes = 5;
+}
+
+message RegisterRequest {
+  // request_id correlates this handshake; every reconnect starts a new
+  // registration and obtains a new connection epoch.
+  string worker_id = 1;
+  string boot_id = 2;
+  WorkerPool pool = 3;
+  string stable_host_identity = 4;
+  string profile = 5;
+  uint32 protocol_major = 6;
+  repeated string capabilities = 8;
+  ResourceCapacity capacity = 9;
+  string request_id = 10;
+  uint32 min_minor = 11;
+  uint32 max_minor = 12;
+}
+
+message RegisterAck {
+  ConnectionMetadata connection = 1;
+  uint32 negotiated_major = 2;
+  uint32 negotiated_minor = 3;
+  uint32 heartbeat_interval_seconds = 4;
+}
+
+message HeartbeatRequest {
+  // heartbeat_sequence is strictly increasing per connection epoch. A new
+  // renewal_sequence is the only signal that extends the owner lease.
+  ConnectionMetadata connection = 1;
+  uint64 heartbeat_sequence = 2;
+  uint64 renewal_sequence = 3;
+  ResourceCapacity capacity = 4;
+  bool healthy = 5;
+  string request_id = 6;
+}
+
+message HeartbeatAck {
+  MessageDisposition disposition = 1;
+  uint64 connection_epoch = 2;
+  uint64 accepted_heartbeat_sequence = 3;
+  uint64 accepted_renewal_sequence = 4;
+  int64 owner_lease_until_unix_ms = 5;
+}
+
+message DrainRequest {
+  // Reusing drain_id is idempotent: DRAINING is a monotone state for this stream.
+  ConnectionMetadata connection = 1;
+  string drain_id = 2;
+  string reason_code = 3;
+}
+
+message DrainAck {
+  MessageDisposition disposition = 1;
+  WorkerStatus status = 2;
+  int64 owner_lease_until_unix_ms = 3;
+}
+
+message WorkerControlFrame {
+  uint32 protocol_major = 1;
+  string event_id = 2;
+  oneof body { RegisterRequest register = 10; HeartbeatRequest heartbeat = 11; DrainRequest drain = 12; }
+}
+
+message BackendControlFrame {
+  uint32 protocol_major = 1;
+  string command_id = 2;
+  oneof body { RegisterAck registered = 10; HeartbeatAck heartbeat_ack = 11; DrainAck drain_ack = 12; }
+}
+
+message WorkerRuntimeFrame { uint32 protocol_major = 1; ConnectionMetadata connection = 2; string event_id = 3; bytes payload = 4; }
+message BackendRuntimeFrame { uint32 protocol_major = 1; ConnectionMetadata connection = 2; string command_id = 3; bytes payload = 4; }
+
+message AttemptRef {
+  string execution_id = 1;
+  string attempt_id = 2;
+  uint64 fencing_generation = 3;
+  // Required for Build requests; ignored by other attempt types.
+  string build_job_id = 4;
+}
+message BuildClaimRequest { ConnectionMetadata connection = 1; AttemptRef attempt = 2; string request_id = 3; string idempotency_key = 4; string target_profile = 5; }
+message InteractiveClaimRequest { ConnectionMetadata connection = 1; AttemptRef attempt = 2; string request_id = 3; string idempotency_key = 4; string session_id = 5; }
+message ClaimResponse {
+  ClaimDisposition disposition = 1;
+  string lease_id = 2;
+  string lease_token = 3;
+  int64 lease_until_unix_ms = 4;
+  uint64 fencing_generation = 5;
+  string safe_error_code = 6;
+  // Stable identity for this attempt; reattachment must not spawn a duplicate runtime.
+  string runtime_identity = 7;
+}
+message RenewLeaseRequest { ConnectionMetadata connection = 1; AttemptRef attempt = 2; string request_id = 3; string lease_id = 4; string lease_token = 5; uint64 renewal_sequence = 6; }
+message LeaseResponse { ClaimDisposition disposition = 1; int64 lease_until_unix_ms = 2; uint64 fencing_generation = 3; }
+message BuildInputRequest {
+  ConnectionMetadata connection = 1;
+  AttemptRef attempt = 2;
+  string request_id = 3;
+  string lease_id = 4;
+  string source_ref = 5;
+  // Added for attempt-scoped authorization; never log or persist the raw token.
+  string lease_token = 6;
+}
+message BuildInputResponse { bytes source = 1; bytes expected_sha256 = 2; string language = 3; bytes immutable_config = 4; }
+message RouteCommandRequest { string request_id = 1; string worker_id = 2; ConnectionMetadata connection = 3; bytes command = 4; }
+message RouteCommandResponse { MessageDisposition disposition = 1; string safe_error_code = 2; }
