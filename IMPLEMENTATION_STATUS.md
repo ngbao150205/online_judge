@@ -99,3 +99,35 @@ Trong Compose chính, API/result consumer/maintenance cùng chạy trong backend
 - `backend/tests/` — test HTTP, middleware, controller, service và integration có điều kiện.
 - `sandbox/worker/internal/executor/` và `sandbox/worker/internal/matcher/` — runtime sandbox và so sánh kết quả.
 - `docker/` — script deploy, backup, smoke, reliability và integration stack cô lập.
+
+## BE-2.1 / BE-2.2 implementation review — 10/12/2026
+
+**Trạng thái: APPROVED — IMPLEMENTATION BASELINE.** Đã đối chiếu implementation BE-2.1/2.2 với toàn bộ baseline BE-1.3.1–BE-1.3.7. Trong phạm vi persistence, acceptance/snapshot, Admission Quota release/recovery/audit và metrics hiện có, không phát hiện mâu thuẫn correctness cần chặn phê duyệt. Các protocol/runtime được baseline quy định nhưng chưa thuộc implementation BE-2.1/2.2 vẫn là công việc của milestone sau.
+
+Regression gần nhất: `npm run typecheck`, `npm run build`, `npm run test:migrations` (PostgreSQL disposable: 1 PASS), `npm test` (38 PASS, 0 FAIL, 2 opt-in SKIP) và `npm run test:redis` (1 PASS). Migration fixture xác nhận dữ liệu legacy được giữ nguyên; các kiểm tra controller/result giữ đường Legacy Submission riêng. `/metrics` chỉ expose counter tổng hợp, không gắn execution ID hoặc error message và chỉ chấp nhận kết nối từ loopback/private network.
+
+Phạm vi phê duyệt này là implementation baseline cho persistence, acceptance/quota và metrics đã triển khai; không xác nhận các runtime worker của BE-1.3 đã hoàn tất. Build Worker/S3 Artifact execution, Interactive WebSocket/gRPC runtime, Checker scheduler/task execution, autoscaling và official projection vẫn thuộc milestone tiếp theo. Canonical feature flags vẫn tắt theo cấu hình mặc định. Lượt rà soát không chạy migration trên database dùng chung, không bật flags, commit hoặc push.
+
+## TASK 62.2-7 — Cancellation authority & durable cancellation command — 19/12/2026
+
+**Trạng thái: `TASK_62.2-7_INTEGRATION_PASS`.** Đã hoàn tất cập nhật `closeParentGate` để chuyển `HostLaunchGrant` đang mở sang `CANCEL_REQUESTED` và sinh durable `HostAgentCommand` (`CANCEL_BUILD`) trong cùng transaction (`backend/src/persistence/execution-persistence.ts`). Trong `launch-grant.service.ts`, khóa `worker_registrations` đã đổi từ `FOR UPDATE` sang `FOR NO KEY UPDATE` để triệt tiêu deadlock `40P01` với FK `FOR KEY SHARE`, đồng thời ánh xạ `CANCEL_REQUESTED` (khi parent gate đã đóng/hết hạn/không còn active) sang `409 PARENT_GATE_CLOSED`. Dòng log debug tạm ở `private-server.ts` đã được hoàn nguyên.
+
+Kiểm chứng: `cd backend && npm run build` (0 errors), `tests/migrations.integration.test.mjs` trên PostgreSQL cô lập (`pass 1 / fail 0 / skipped 0`, 17.3s), và backend regression suite `npm test` với clean env (`pass 56 / fail 0 / skipped 2`). Chi tiết tại [docs/TASK_62.2-7_ACCEPTANCE.md](docs/TASK_62.2-7_ACCEPTANCE.md).
+
+## TASK 62.2-8 — CANCEL_BUILD command dispatch & idempotent ack — 19/12/2026
+
+**Trạng thái: `TASK_62.2-8_INTEGRATION_PASS`.** Đã thêm `backend/src/services/host-agent/command.service.ts` (`pollHostAgentCommands`, `acknowledgeHostAgentCommand`) dùng `settings.db.$transaction` và gắn 2 route mTLS `/internal/host-agent/v1/commands/poll` và `/internal/host-agent/v1/commands/:commandId/ack` vào `private-server.ts`. Đảm bảo at-least-once delivery qua `commandCursor`/`deliveryCount`, chặn stale `fencingEpoch` (`409 STALE_AGENT_INSTANCE`), và ack idempotent không ghi đè `acknowledgedAt`.
+
+Kiểm chứng: `cd backend && npm run build` (0 errors) và `tests/migrations.integration.test.mjs` trên PostgreSQL cô lập (`pass 1 / fail 0 / skipped 0`, 19.7s). Chi tiết tại [docs/TASK_62.2-8_ACCEPTANCE.md](docs/TASK_62.2-8_ACCEPTANCE.md).
+
+## TASK 62.2-9 — CANCEL_BUILD settlement report & grant settlement — 19/12/2026
+
+**Trạng thái: `TASK_62.2-9_INTEGRATION_PASS`.** Đã bổ sung `reportHostAgentCommandSettlement` và `settleHostAgentCommand` trong `backend/src/services/host-agent/command.service.ts`, đồng thời gắn route mTLS `/internal/host-agent/v1/commands/:commandId/settlement-report` vào `private-server.ts`. Đảm bảo kiểm tra stale `fencingEpoch`, replay idempotent theo `evidenceDigest`/`evidenceReference`, chặn xung đột bằng chứng (`409 SETTLEMENT_EVIDENCE_CONFLICT`), kiểm tra đủ bộ 3 trường evidence theo `host_launch_grants_settlement_evidence_check` + FK `runtime_settlement_evidence` (`guard_settlement_evidence_identity`), và đóng đồng thời `HostAgentCommand` + `HostLaunchGrant` sang `SETTLED`.
+
+Kiểm chứng: `cd backend && npm run build` (0 errors) và `tests/migrations.integration.test.mjs` trên PostgreSQL cô lập (bao gồm cả `settlement-report` lẫn `settleHostAgentCommand`). Chi tiết tại [docs/TASK_62.2-9_ACCEPTANCE.md](docs/TASK_62.2-9_ACCEPTANCE.md).
+
+## TASK 62.2-10 — Go host-agent control client commands integration — 19/12/2026
+
+**Trạng thái: `TASK_62.2-10_PASS`.** Đã tích hợp 3 method mTLS `PollCommands`, `AckCommand`, và `ReportCommandSettlement` trong `sandbox/worker/internal/hostagent/backend_control_client.go` khớp chặt với Zod schema phía backend (`strictUnmarshal`, validate `fencingEpoch`, `afterCursor`, `limit`, UUID, digest SHA-256, `evidenceReference`). Đã thêm contract test `sandbox/worker/internal/hostagent/backend_control_commands_test.go` cho cả vòng đời `poll → ack → settlement-report`, validate fail-closed, và xử lý `409 SETTLEMENT_EVIDENCE_CONFLICT`.
+
+Kiểm chứng: `cd sandbox/worker && go test -v ./internal/hostagent/...` (`PASS`, `0.464s`). Chi tiết tại [docs/TASK_62.2-10_ACCEPTANCE.md](docs/TASK_62.2-10_ACCEPTANCE.md).

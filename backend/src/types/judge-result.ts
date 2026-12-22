@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export const judgeResultSchema = z.object({
   submissionId: z.string().refine(value => uuidPattern.test(value)
     || (value.startsWith('run-') && uuidPattern.test(value.slice(4)))

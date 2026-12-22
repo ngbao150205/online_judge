@@ -5,6 +5,7 @@ import { initializeRun, markRunFailed } from './run-store.service.js';
 import { AppError } from '../../errors/app-error.js';
 import { requireJudgeQueue, sendJudgeJob } from '../judge-queue.service.js';
 import type { CustomRunInput, ExecutionInput } from '../../types/execution.js';
+
 export async function runCustomInputService(userId: string, input: CustomRunInput) {
     requireJudgeQueue();
     let timeLimit = 2000;
@@ -43,6 +44,7 @@ export async function runCustomInputService(userId: string, input: CustomRunInpu
     }
     return { runId };
 }
+
 export async function runProblemService(userId: string, input: ExecutionInput) {
     const problem = await prisma.problem.findUnique({
         where: { id: input.problemId },

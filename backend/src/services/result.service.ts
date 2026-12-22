@@ -4,6 +4,7 @@ import type { ResultDisposition } from '../types/judge-result.js';
 import { applyPlaygroundResult, applyRunResult } from './execution/result.service.js';
 import { applySubmissionResult } from './submission/result.service.js';
 import { heartbeatSchema, recordHeartbeat } from './worker-monitor.service.js';
+
 export async function processResultMessage(message: Pick<Message, 'Body'>): Promise<ResultDisposition> {
     let body: unknown;
     try {

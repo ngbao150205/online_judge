@@ -1,8 +1,11 @@
 import { redisClient } from '../../config/redis.js';
 import { env } from '../../config/env.js';
 import { AppError } from '../../errors/app-error.js';
+
 export const runResultKey = (runId: string) => `run_result:${runId}`;
+
 export const runOwnerKey = (runId: string) => `run_owner:${runId}`;
+
 export async function initializeRun(userId: string, runId: string, initial: Record<string, unknown>): Promise<void> {
     const replies = await redisClient.multi()
         .set(runOwnerKey(runId), userId, 'EX', env.RUN_TTL_SECONDS)
@@ -11,6 +14,7 @@ export async function initializeRun(userId: string, runId: string, initial: Reco
     if (!replies || replies.some(([error]) => error))
         throw new Error('Không thể khởi tạo run trong Redis');
 }
+
 export async function readOwnedRun(userId: string, runId: string): Promise<string | null> {
     const owner = await redisClient.get(runOwnerKey(runId));
     if (owner !== userId)

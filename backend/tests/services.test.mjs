@@ -237,6 +237,23 @@ test('environment validation reports field names without echoing secret values',
   const defaults = readEnvironment({ DATABASE_URL: 'postgresql://user:password@localhost/db', JWT_SECRET: 'test-secret' });
   assert.equal(defaults.PORT, 5001);
   assert.equal(defaults.RUN_TTL_SECONDS, 3600);
+  assert.equal(defaults.HOST_AGENT_API_ENABLED, false, 'private Host Agent listener remains disabled by default');
   assert.throws(() => readEnvironment({ DATABASE_URL: 'private-invalid-url', JWT_SECRET: '' }), error =>
     error.message.includes('DATABASE_URL') && !error.message.includes('private-invalid-url'));
+  assert.throws(() => readEnvironment({ DATABASE_URL: 'postgresql://user:password@localhost/db', JWT_SECRET: 'test-secret', HOST_AGENT_API_ENABLED: 'true' }),
+    /HOST_AGENT_API_CA_FILE.*HOST_AGENT_API_TLS_CERT_FILE/);
+  assert.throws(() => readEnvironment({
+    DATABASE_URL: 'postgresql://user:password@localhost/db', JWT_SECRET: 'test-secret', HOST_AGENT_API_ENABLED: 'true',
+    HOST_AGENT_API_HOST: '127.0.0.1', HOST_AGENT_API_CA_FILE: '/run/host-ca.pem', HOST_AGENT_API_TLS_CERT_FILE: '/run/server.pem',
+    HOST_AGENT_API_TLS_KEY_FILE: '/run/server-key.pem', HOST_AGENT_API_TRUST_DOMAIN: 'host.internal',
+  }), /WORKER_GRPC_ENABLED.*WORKER_BUILD_CLAIM_ENABLED/);
+  const privateListener = readEnvironment({
+    DATABASE_URL: 'postgresql://user:password@localhost/db', JWT_SECRET: 'test-secret',
+    HOST_AGENT_API_ENABLED: 'true', HOST_AGENT_API_HOST: '10.0.1.5', HOST_AGENT_API_CA_FILE: '/run/host-ca.pem',
+    HOST_AGENT_API_TLS_CERT_FILE: '/run/server.pem', HOST_AGENT_API_TLS_KEY_FILE: '/run/server-key.pem', HOST_AGENT_API_TRUST_DOMAIN: 'host.internal',
+    WORKER_GRPC_ENABLED: 'true', WORKER_GRPC_HOST: '10.0.1.6', WORKER_GRPC_CA_FILE: '/run/worker-ca.pem',
+    WORKER_GRPC_TLS_CERT_FILE: '/run/worker-server.pem', WORKER_GRPC_TLS_KEY_FILE: '/run/worker-server-key.pem',
+    WORKER_GRPC_TRUST_DOMAIN: 'worker.internal', WORKER_BUILD_CLAIM_ENABLED: 'true', WORKER_BUILD_LEASE_HMAC_KEY: 'h'.repeat(40),
+  });
+  assert.equal(privateListener.HOST_AGENT_API_HOST, '10.0.1.5');
 });

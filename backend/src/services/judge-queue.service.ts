@@ -3,6 +3,7 @@ import { sqsClient } from '../config/sqs.js';
 import { env } from '../config/env.js';
 import { AppError } from '../errors/app-error.js';
 import type { JudgeJob } from '../types/execution.js';
+
 export function requireJudgeQueue(): string {
     const queueUrl = env.SQS_QUEUE_URL;
     if (!queueUrl)

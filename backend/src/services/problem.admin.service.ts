@@ -158,9 +158,12 @@ export async function updateProblemService(id: string, data: UpdateProblemInput)
 }
 
 export async function deleteProblemService(id: string) {
-    const existing = await prisma.problem.findUnique({ where: { id } });
-    if (!existing || existing.deletedAt) throw new AppError(404, 'Bài tập không tồn tại', 'PROBLEM_NOT_FOUND');
-    return prisma.problem.update({ where: { id }, data: { deletedAt: new Date(), isActive: false } });
+    return prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM problems WHERE id = ${id}::uuid FOR UPDATE`;
+        const existing = await tx.problem.findUnique({ where: { id } });
+        if (!existing || existing.deletedAt) throw new AppError(404, 'Bài tập không tồn tại', 'PROBLEM_NOT_FOUND');
+        return tx.problem.update({ where: { id }, data: { deletedAt: new Date(), isActive: false } });
+    });
 }
 
 export async function getTestcaseVersionsService(id: string) {

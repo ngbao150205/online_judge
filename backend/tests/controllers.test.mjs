@@ -59,9 +59,9 @@ test('actual controllers delegate business logic and preserve execution/submissi
   try {
     await once(server, 'listening');
     const base = `http://127.0.0.1:${server.address().port}/api`;
-    async function request(method, path, body, identity = token) {
+    async function request(method, path, body, identity = token, extraHeaders = {}) {
       const response = await fetch(base + path, {
-        method, headers: { Cookie: `judge_session=${identity}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        method, headers: { Cookie: `judge_session=${identity}`, ...(body ? { 'Content-Type': 'application/json' } : {}), ...extraHeaders },
         ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(5000),
       });
       return { status: response.status, data: await response.json() };
@@ -91,6 +91,21 @@ test('actual controllers delegate business logic and preserve execution/submissi
       assert.equal(savedRun.customInput, '4 7 -2 11\n');
       assert.equal(savedRun.status, 'PENDING');
       assert.equal(redisClient.multi.mock.callCount(), redisWritesBefore);
+    });
+
+    await t.test('canonical key is checked before the disabled rollout flag and does not fall through to legacy dispatch', async t => {
+      mockMethod(t, prisma.executionRequestReceipt, 'findUnique', async () => null);
+      const response = await request('POST', '/submissions/run', { language: 'python', sourceCode: 'print(1)' }, token,
+        { 'Idempotency-Key': `controller-canonical-${Date.now()}` });
+      assert.equal(response.status, 503);
+      assert.equal(response.data.code, 'CANONICAL_EXECUTION_DISABLED');
+    });
+
+    await t.test('canonical Trial rejects create-time stdin instead of dropping it', async () => {
+      const response = await request('POST', '/submissions/run-problem', { ...execution, customInput: 'must-not-be-discarded' }, token,
+        { 'Idempotency-Key': `controller-stdin-${Date.now()}` });
+      assert.equal(response.status, 400);
+      assert.equal(response.data.code, 'INPUT_MUST_BE_SENT_AFTER_SESSION_START');
     });
 
     await t.test('trial selects public tests and initializes Redis before dispatch', async t => {
@@ -263,6 +278,8 @@ test('actual controllers delegate business logic and preserve execution/submissi
   } finally {
     if (previousQueue === undefined) delete env.SQS_QUEUE_URL;
     else env.SQS_QUEUE_URL = previousQueue;
-    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    if (server.listening) {
+      await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
   }
 });

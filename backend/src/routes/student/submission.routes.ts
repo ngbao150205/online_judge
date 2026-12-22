@@ -1,8 +1,5 @@
 import { Router } from 'express';
-import {
-  submitCode,
-  getMySubmissions, getSubmissionDetail,
-} from '../../controllers/student/submission.controller.js';
+import { submitCode, getMySubmissions, getSubmissionDetail} from '../../controllers/student/submission.controller.js';
 import { runCustomInput, runProblem, getRunStatus } from '../../controllers/student/execution.controller.js';
 import { getPlaygroundHistory, getPlaygroundRunDetail } from '../../controllers/student/playground-history.controller.js';
 import { authenticate } from '../../middlewares/auth.middleware.js';

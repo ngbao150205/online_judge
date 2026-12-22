@@ -9,9 +9,11 @@ export async function runResultWorker(signal: AbortSignal): Promise<void> {
   if (!queueUrl) { console.warn('[Worker] RESULT_QUEUE_URL chưa được cấu hình'); return; }
   while (!signal.aborted) {
     try {
+
       const { Messages = [] } = await sqsClient.send(new ReceiveMessageCommand({
         QueueUrl: queueUrl, MaxNumberOfMessages: 10, WaitTimeSeconds: 20,
       }), { abortSignal: signal });
+      
       for (const message of Messages) {
         if (signal.aborted) break;
         try {

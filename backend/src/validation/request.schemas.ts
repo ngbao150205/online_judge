@@ -21,6 +21,7 @@ export const registerBody = z.object({ name, email, password: newPassword, accep
 export const loginBody = z.object({ email, password });
 export const googleBody = z.object({ credential: z.string().min(1).max(16384), acceptedTerms: z.literal(true) });
 export const forgotPasswordBody = z.object({ email });
+
 const otp = z.string().regex(/^\d{6}$/, 'Mã xác nhận phải gồm 6 chữ số');
 export const resetPasswordBody = z.object({
   email, token: otp.optional(), otp: otp.optional(), newPassword,
@@ -34,7 +35,9 @@ export const changePasswordBody = z.object({
 
 const execution = { language, sourceCode };
 export const runBody = z.object({ ...execution, problemId: optionalProblemId, customInput: inputText.nullish() });
-export const problemExecutionBody = z.object({ ...execution, problemId: uuid });
+// Preserve this legacy field through validation so canonical handlers can reject
+// non-empty create-time stdin instead of silently stripping it.
+export const problemExecutionBody = z.object({ ...execution, problemId: uuid, customInput: z.unknown().optional() });
 export const explainBody = z.object({ ...execution, errorMessage: inputText.optional() });
 
 // Query values are strings; accept only scalar positive integers before controllers parse them.

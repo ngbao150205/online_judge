@@ -144,7 +144,9 @@ test('middleware rejects unsafe requests before controllers and returns consiste
     assert.equal((await request('GET', '/conflict')).data.code, 'CONFLICT');
     await rejected('GET', '/not-found', {}, 404, 'NOT_FOUND');
   } finally {
-    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    if (server.listening) {
+      await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
   }
 });
 

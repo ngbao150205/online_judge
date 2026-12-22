@@ -23,6 +23,7 @@ export async function applySubmissionResult(result: JudgeResult): Promise<void> 
             where: { id: submissionId },
             select: {
                 id: true,
+                executionId: true,
                 userId: true,
                 problemId: true,
                 status: true,
@@ -32,6 +33,8 @@ export async function applySubmissionResult(result: JudgeResult): Promise<void> 
         if (!submission) {
             return;
         }
+        // Legacy SQS results must never mutate canonical BE-2.x submissions.
+        if (submission.executionId) return;
         // Đã kết thúc: bỏ qua kết quả trùng hoặc đến muộn.
         if (submission.status !== SubmissionStatus.PENDING &&
             submission.status !== SubmissionStatus.IN_PROGRESS) {

@@ -112,6 +112,8 @@ test('53 API routes preserve handlers, parameters and access rules', async t => 
     assert.equal((await request('GET', '/admin/does-not-exist', tokens.admin)).status, 404);
     console.log(`Verified ${contract.length} endpoints, ${checked} access/dispatch requests and invalid-token/404 checks.`);
   } finally {
-    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    if (server.listening) {
+      await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
   }
 });
