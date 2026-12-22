@@ -1,0 +1,327 @@
+package hostagent
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// BackendAuthClient abstracts the Backend control endpoints required during workspace
+// acquisition and single-use launch grant enforcement. *BackendControlClient satisfies it.
+type BackendAuthClient interface {
+	AuthorizeWorkspace(ctx context.Context, requestID string, request WorkspaceAuthorizationRequest) (WorkspaceAuthorizationResponse, error)
+	IssueLaunchGrant(ctx context.Context, request LaunchGrantIssuanceRequest) (LaunchGrantIssuanceResponse, error)
+	ConsumeLaunchGrant(ctx context.Context, grantID string, request LaunchGrantConsumptionRequest) (LaunchGrantConsumptionResponse, error)
+}
+
+// ControlClient abstracts registration, activation, heartbeat, and command endpoints.
+// *BackendControlClient satisfies it.
+type ControlClient interface {
+	CommandClient
+	Register(ctx context.Context, requestID string) (HostAgentRegistrationResponse, error)
+	Activate(ctx context.Context, requestID, expectedFencingEpoch string, reconciliationReady bool) (HostAgentActivationResponse, error)
+	Heartbeat(ctx context.Context, fencingEpoch, sequence string) (HostAgentHeartbeatResponse, error)
+}
+
+type permitV2KeyRingEntry struct {
+	KeyID        string `json:"keyId"`
+	PublicKeyPEM string `json:"publicKeyPem"`
+}
+
+type permitV2KeyRing struct {
+	FormatVersion int                    `json:"formatVersion"`
+	Keys          []permitV2KeyRingEntry `json:"keys"`
+}
+
+// LoadPermitV2KeysFile loads the Backend canonical JHLP/2 verification key ring:
+// {"formatVersion":2,"keys":[{"keyId":"...","publicKeyPem":"-----BEGIN PUBLIC KEY-----..."}]}
+func LoadPermitV2KeysFile(path string) (map[string]ed25519.PublicKey, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, fmt.Errorf("stat permit-v2 keys file: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxBackendControlResponseBytes {
+		return nil, ErrInvalidConfiguration
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read permit-v2 keys file: %w", err)
+	}
+	var ring permitV2KeyRing
+	if err := strictUnmarshal(data, &ring); err != nil {
+		return nil, ErrInvalidConfiguration
+	}
+	if ring.FormatVersion != 2 || len(ring.Keys) == 0 {
+		return nil, ErrInvalidConfiguration
+	}
+	keys := make(map[string]ed25519.PublicKey, len(ring.Keys))
+	for _, entry := range ring.Keys {
+		if !jhlp2KeyID.MatchString(entry.KeyID) {
+			return nil, ErrInvalidConfiguration
+		}
+		if _, dup := keys[entry.KeyID]; dup {
+			return nil, ErrInvalidConfiguration
+		}
+		if !strings.Contains(entry.PublicKeyPEM, "-----BEGIN PUBLIC KEY-----") || strings.Contains(entry.PublicKeyPEM, "PRIVATE KEY") {
+			return nil, ErrInvalidConfiguration
+		}
+		block, rest := pem.Decode([]byte(entry.PublicKeyPEM))
+		if block == nil || block.Type != "PUBLIC KEY" || len(bytes.TrimSpace(rest)) != 0 {
+			return nil, ErrInvalidConfiguration
+		}
+		parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
+		if err != nil {
+			return nil, ErrInvalidConfiguration
+		}
+		edKey, ok := parsed.(ed25519.PublicKey)
+		if !ok || len(edKey) != ed25519.PublicKeySize {
+			return nil, ErrInvalidConfiguration
+		}
+		keys[entry.KeyID] = edKey
+	}
+	return keys, nil
+}
+
+// ControlLifecycleConfig configures Host Agent registration, activation, heartbeat,
+// and CANCEL_BUILD command polling against the Backend control plane.
+type ControlLifecycleConfig struct {
+	Client               ControlClient
+	Identity             AgentIdentity
+	ExpectedFencingEpoch string
+	ReconciliationReady  bool
+	HeartbeatInterval    time.Duration
+	CommandPollInterval  time.Duration
+	CommandPollLimit     int
+}
+
+// ControlLifecycle manages the active Host Agent incarnation lifecycle.
+type ControlLifecycle struct {
+	client               ControlClient
+	identity             AgentIdentity
+	expectedFencingEpoch string
+	reconciliationReady  bool
+	heartbeatInterval    time.Duration
+	commandPollInterval  time.Duration
+	commandPollLimit     int
+
+	mu           sync.RWMutex
+	fencingEpoch string
+}
+
+func NewControlLifecycle(cfg ControlLifecycleConfig) (*ControlLifecycle, error) {
+	if cfg.Client == nil {
+		return nil, ErrInvalidConfiguration
+	}
+	if !validStableHostIdentity(cfg.Identity.StableHostIdentity()) ||
+		!jhlp2UUIDPattern.MatchString(cfg.Identity.InstanceIdentity()) ||
+		!jhlp2UUIDPattern.MatchString(cfg.Identity.BootIdentity()) {
+		return nil, ErrInvalidConfiguration
+	}
+	expected := strings.TrimSpace(cfg.ExpectedFencingEpoch)
+	if !canonicalNonNegativeDecimal(expected) {
+		return nil, ErrInvalidConfiguration
+	}
+	hbInterval := cfg.HeartbeatInterval
+	if hbInterval <= 0 {
+		hbInterval = 10 * time.Second
+	}
+	pollInterval := cfg.CommandPollInterval
+	if pollInterval <= 0 {
+		pollInterval = defaultPollInterval
+	}
+	pollLimit := cfg.CommandPollLimit
+	if pollLimit <= 0 {
+		pollLimit = defaultPollLimit
+	}
+	return &ControlLifecycle{
+		client:               cfg.Client,
+		identity:             cfg.Identity,
+		expectedFencingEpoch: expected,
+		reconciliationReady:  cfg.ReconciliationReady,
+		heartbeatInterval:    hbInterval,
+		commandPollInterval:  pollInterval,
+		commandPollLimit:     pollLimit,
+	}, nil
+}
+
+func (l *ControlLifecycle) FencingEpoch() string {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.fencingEpoch
+}
+
+// Bootstrap executes Register followed by Activate and stores the assigned fencing epoch.
+func (l *ControlLifecycle) Bootstrap(ctx context.Context) (string, error) {
+	if !l.reconciliationReady {
+		return "", errors.New("reconciliationReady must be true to activate host agent")
+	}
+	regReqID, err := newSessionUUID()
+	if err != nil {
+		return "", err
+	}
+	regResp, err := l.client.Register(ctx, regReqID)
+	if err != nil {
+		return "", fmt.Errorf("register host agent: %w", err)
+	}
+	if regResp.AgentInstanceID != l.identity.InstanceIdentity() ||
+		regResp.HostBootID != l.identity.BootIdentity() ||
+		regResp.State != "REGISTERED" {
+		return "", fmt.Errorf("HOST_AGENT_BACKEND_RESPONSE_INVALID: unexpected register state %q", regResp.State)
+	}
+
+	actReqID, err := newSessionUUID()
+	if err != nil {
+		return "", err
+	}
+	actResp, err := l.client.Activate(ctx, actReqID, l.expectedFencingEpoch, true)
+	if err != nil {
+		return "", fmt.Errorf("activate host agent: %w", err)
+	}
+	if actResp.AgentInstanceID != l.identity.InstanceIdentity() ||
+		actResp.HostBootID != l.identity.BootIdentity() ||
+		actResp.State != "ACTIVE" ||
+		!canonicalPositiveDecimal(actResp.FencingEpoch) {
+		return "", fmt.Errorf("HOST_AGENT_BACKEND_RESPONSE_INVALID: unexpected activate state %q epoch %q", actResp.State, actResp.FencingEpoch)
+	}
+
+	l.mu.Lock()
+	l.fencingEpoch = actResp.FencingEpoch
+	l.mu.Unlock()
+	return actResp.FencingEpoch, nil
+}
+
+func isFatalBackendControlError(err error) bool {
+	var bcErr *BackendControlError
+	if !errors.As(err, &bcErr) {
+		return false
+	}
+	return bcErr.HTTPStatus == http.StatusForbidden ||
+		bcErr.Code == "STALE_AGENT_INSTANCE" ||
+		bcErr.Code == "HEARTBEAT_SEQUENCE_STALE"
+}
+
+// Run executes the background heartbeat loop and CANCEL_BUILD command loop until ctx ends
+// or a terminal fencing/revocation error triggers onFatal.
+func (l *ControlLifecycle) Run(ctx context.Context, handler CancelBuildHandler, onError, onFatal func(error)) error {
+	epoch := l.FencingEpoch()
+	if !canonicalPositiveDecimal(epoch) {
+		return errors.New("control lifecycle not bootstrapped")
+	}
+	loop, err := NewCommandLoop(CommandLoopConfig{
+		Client:       l.client,
+		FencingEpoch: epoch,
+		PollLimit:    l.commandPollLimit,
+		PollInterval: l.commandPollInterval,
+		Handler:      handler,
+	})
+	if err != nil {
+		return err
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(l.heartbeatInterval)
+		defer ticker.Stop()
+		var seq uint64
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-ticker.C:
+				nextSeq := seq + 1
+				if _, err := l.client.Heartbeat(runCtx, epoch, strconv.FormatUint(nextSeq, 10)); err != nil {
+					if runCtx.Err() != nil {
+						return
+					}
+					if isFatalBackendControlError(err) {
+						if onFatal != nil {
+							onFatal(err)
+						}
+						cancel()
+						return
+					}
+					if onError != nil {
+						onError(fmt.Errorf("heartbeat seq=%d: %w", nextSeq, err))
+					}
+					continue
+				}
+				seq = nextSeq
+			}
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		_ = loop.Run(runCtx, func(err error) {
+			if isFatalBackendControlError(err) {
+				if onFatal != nil {
+					onFatal(err)
+				}
+				cancel()
+				return
+			}
+			if onError != nil {
+				onError(err)
+			}
+		})
+	}()
+
+	wg.Wait()
+	return ctx.Err()
+}
+
+// NewCancelBuildCommandHandler adapts BuildSessionStore.CancelRunByAttempt to CommandLoop.
+// It fails closed if the run is missing (in-memory store cannot prove prior non-execution)
+// or if process/container termination has not yet been observed.
+func NewCancelBuildCommandHandler(store *BuildSessionStore) CancelBuildHandler {
+	return func(ctx context.Context, cmd HostAgentCommand) (SettlementEvidence, error) {
+		gen, err := strconv.ParseUint(cmd.Generation, 10, 64)
+		if err != nil || gen == 0 {
+			return SettlementEvidence{}, fmt.Errorf("invalid generation %q for command %s", cmd.Generation, cmd.CommandID)
+		}
+		settlement, err := store.CancelRunByAttempt(ctx, cmd.ExecutionID, cmd.BuildAttemptID, gen, cmd.CancellationID)
+		if err != nil {
+			return SettlementEvidence{}, err
+		}
+		if !settlement.Found {
+			return SettlementEvidence{}, fmt.Errorf("run not found for attempt %s generation %d (fail closed)", cmd.BuildAttemptID, gen)
+		}
+		if !settlement.Observed || !jhlp2Digest.MatchString(settlement.DigestHex) {
+			return SettlementEvidence{}, fmt.Errorf("run %s termination not observed (status=%s)", settlement.RunID, settlement.Status)
+		}
+		canonical := strings.Join([]string{
+			"cancel-settlement",
+			cmd.CommandID,
+			cmd.ExecutionID,
+			cmd.BuildAttemptID,
+			cmd.Generation,
+			cmd.CancellationID,
+			settlement.RunID,
+			settlement.Status,
+			settlement.DigestHex,
+		}, "\x00")
+		sum := sha256.Sum256([]byte(canonical))
+		return SettlementEvidence{
+			DigestHex: hex.EncodeToString(sum[:]),
+			Reference: "run:" + settlement.RunID,
+		}, nil
+	}
+}

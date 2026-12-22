@@ -51,7 +51,7 @@ func TestNewRunBuildHandlerSuccess(t *testing.T) {
 		Generation:         "1",
 		WorkerBootID:       "11111111-1111-1111-1111-111111111111",
 		WorkspaceID:        "ws-1",
-		Lease:              "lease.token",
+		Lease:              WorkspaceLease{LeaseID: "44444444-4444-4444-8444-444444444444", LeaseToken: "lease.token"},
 		ToolchainProfile:   "cpp-17",
 		ResourcePolicyID:   "default",
 		SourceRelativePath: "main.cpp",

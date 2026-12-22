@@ -47,22 +47,80 @@ func (c *nativeContainerdClient) nsCtx(ctx context.Context) context.Context {
 	return namespaces.WithNamespace(ctx, c.namespace)
 }
 
+func splitImageDigest(imageRef string) (string, string, error) {
+	ref := strings.TrimSpace(imageRef)
+	if ref == "" {
+		return "", "", fmt.Errorf("image reference is required")
+	}
+	idx := strings.LastIndex(ref, "@")
+	if idx == -1 {
+		return ref, "", nil
+	}
+	name := ref[:idx]
+	wantDigest := strings.ToLower(strings.TrimSpace(ref[idx+1:]))
+	if name == "" || !strings.HasPrefix(wantDigest, "sha256:") || len(wantDigest) != len("sha256:")+64 {
+		return "", "", fmt.Errorf("invalid pinned image reference %q", imageRef)
+	}
+	for i := len("sha256:"); i < len(wantDigest); i++ {
+		ch := wantDigest[i]
+		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')) {
+			return "", "", fmt.Errorf("invalid digest hex in %q", imageRef)
+		}
+	}
+	return name, wantDigest, nil
+}
+
+// resolveImage returns (image, found, err). When found is true and err is non-nil,
+// a local reference existed with a mismatched digest and callers must fail closed.
+func (c *nativeContainerdClient) resolveImage(ctx context.Context, imageRef string) (containerd.Image, bool, error) {
+	_, wantDigest, err := splitImageDigest(imageRef)
+	if err != nil {
+		return nil, false, err
+	}
+	if img, err := c.client.GetImage(ctx, imageRef); err == nil {
+		if wantDigest != "" && !strings.EqualFold(img.Target().Digest.String(), wantDigest) {
+			return nil, true, fmt.Errorf("image %s digest mismatch: got %s want %s", imageRef, img.Target().Digest.String(), wantDigest)
+		}
+		return img, true, nil
+	}
+	if wantDigest != "" {
+		imgs, err := c.client.ListImages(ctx)
+		if err != nil {
+			return nil, false, fmt.Errorf("list images for %s: %w", imageRef, err)
+		}
+		for _, img := range imgs {
+			if strings.EqualFold(img.Target().Digest.String(), wantDigest) {
+				return img, true, nil
+			}
+		}
+	}
+	return nil, false, fmt.Errorf("image %s not found locally", imageRef)
+}
+
 func (c *nativeContainerdClient) EnsureImage(ctx context.Context, imageRef string) error {
 	ctx = c.nsCtx(ctx)
-	if _, err := c.client.GetImage(ctx, imageRef); err == nil {
-		return nil
+	_, wantDigest, err := splitImageDigest(imageRef)
+	if err != nil {
+		return err
 	}
-	if _, err := c.client.Pull(ctx, imageRef, containerd.WithPullUnpack); err != nil {
+	if _, found, err := c.resolveImage(ctx, imageRef); found {
+		return err
+	}
+	img, err := c.client.Pull(ctx, imageRef, containerd.WithPullUnpack)
+	if err != nil {
 		return fmt.Errorf("pull image %s: %w", imageRef, err)
+	}
+	if wantDigest != "" && !strings.EqualFold(img.Target().Digest.String(), wantDigest) {
+		return fmt.Errorf("pulled image %s digest mismatch: got %s want %s", imageRef, img.Target().Digest.String(), wantDigest)
 	}
 	return nil
 }
 
 func (c *nativeContainerdClient) CreateContainer(ctx context.Context, spec OCISpec, snapshotter, runtimeClass string) error {
 	ctx = c.nsCtx(ctx)
-	img, err := c.client.GetImage(ctx, spec.ImageRef)
+	img, _, err := c.resolveImage(ctx, spec.ImageRef)
 	if err != nil {
-		return fmt.Errorf("get image %s: %w", spec.ImageRef, err)
+		return fmt.Errorf("resolve image %s: %w", spec.ImageRef, err)
 	}
 
 	mounts := make([]specs.Mount, 0, len(spec.Mounts))
@@ -93,6 +151,16 @@ func (c *nativeContainerdClient) CreateContainer(ctx context.Context, spec OCISp
 	}
 
 	specOpts = append(specOpts, func(_ context.Context, _ oci.Client, _ *containers.Container, s *specs.Spec) error {
+		if spec.User != nil {
+			if s.Process == nil {
+				s.Process = &specs.Process{}
+			}
+			s.Process.User = specs.User{
+				UID: spec.User.UID,
+				GID: spec.User.GID,
+			}
+			s.Process.Capabilities = &specs.LinuxCapabilities{}
+		}
 		if s.Linux == nil {
 			s.Linux = &specs.Linux{}
 		}
@@ -118,16 +186,17 @@ func (c *nativeContainerdClient) CreateContainer(ctx context.Context, spec OCISp
 		return nil
 	})
 
-	containerOpts := []containerd.NewContainerOpts{
-		containerd.WithNewSpec(specOpts...),
-		containerd.WithNewSnapshot(spec.ContainerID+"-snap", img),
-	}
+	containerOpts := make([]containerd.NewContainerOpts, 0, 5)
 	if snapshotter != "" {
 		containerOpts = append(containerOpts, containerd.WithSnapshotter(snapshotter))
 	}
 	if runtimeClass != "" {
 		containerOpts = append(containerOpts, containerd.WithRuntime(runtimeClass, nil))
 	}
+	containerOpts = append(containerOpts,
+		containerd.WithNewSnapshot(spec.ContainerID+"-snap", img),
+		containerd.WithNewSpec(specOpts...),
+	)
 
 	if _, err := c.client.NewContainer(ctx, spec.ContainerID, containerOpts...); err != nil {
 		return fmt.Errorf("create container %s: %w", spec.ContainerID, err)
@@ -149,10 +218,12 @@ func (c *nativeContainerdClient) RunTask(ctx context.Context, containerID string
 		return ContainerdTaskResult{}, fmt.Errorf("create task %s: %w", containerID, err)
 	}
 	defer func() {
-		_, _ = task.Delete(context.Background(), containerd.WithProcessKill)
+		_, _ = task.Delete(c.nsCtx(context.Background()), containerd.WithProcessKill)
 	}()
 
-	exitCh, err := task.Wait(ctx)
+	waitCtx, cancelWait := context.WithCancel(c.nsCtx(context.Background()))
+	defer cancelWait()
+	exitCh, err := task.Wait(waitCtx)
 	if err != nil {
 		return ContainerdTaskResult{}, fmt.Errorf("wait task %s: %w", containerID, err)
 	}
@@ -175,13 +246,37 @@ func (c *nativeContainerdClient) RunTask(ctx context.Context, containerID string
 			Stderr:   stderr.String(),
 		}, nil
 	case <-ctx.Done():
-		_ = task.Kill(context.Background(), syscall.SIGKILL)
+		timedOut := ctx.Err() == context.DeadlineExceeded
+		cancelled := ctx.Err() == context.Canceled
+		_ = task.Kill(c.nsCtx(context.Background()), syscall.SIGKILL)
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		select {
+		case status := <-exitCh:
+			if _, _, waitErr := status.Result(); waitErr != nil {
+				return ContainerdTaskResult{
+					Duration:  time.Since(start),
+					Stdout:    stdout.String(),
+					Stderr:    stderr.String(),
+					TimedOut:  timedOut,
+					Cancelled: cancelled,
+				}, fmt.Errorf("wait task %s after SIGKILL: %w", containerID, waitErr)
+			}
+		case <-timer.C:
+			return ContainerdTaskResult{
+				Duration:  time.Since(start),
+				Stdout:    stdout.String(),
+				Stderr:    stderr.String(),
+				TimedOut:  timedOut,
+				Cancelled: cancelled,
+			}, fmt.Errorf("task %s did not exit within 5s after SIGKILL", containerID)
+		}
 		return ContainerdTaskResult{
 			Duration:  time.Since(start),
 			Stdout:    stdout.String(),
 			Stderr:    stderr.String(),
-			TimedOut:  ctx.Err() == context.DeadlineExceeded,
-			Cancelled: ctx.Err() == context.Canceled,
+			TimedOut:  timedOut,
+			Cancelled: cancelled,
 		}, nil
 	}
 }

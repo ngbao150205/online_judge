@@ -18,6 +18,7 @@ import (
 
 const (
 	hostAgentAPIVersion = 1
+	hostAgentPath       = "/v1"
 	maxHostAgentResp    = 1 << 20
 )
 
@@ -27,8 +28,15 @@ type hostAgentClient struct {
 	httpClient *http.Client
 }
 
+type hostAgentResponseEnvelope struct {
+	APIVersion int             `json:"apiVersion"`
+	RequestID  string          `json:"requestId"`
+	Data       json.RawMessage `json:"data"`
+}
+
 type AcquireWorkspaceRequest struct {
 	WorkerBootID        string
+	LeaseID             string
 	LeaseToken          string
 	QuotaPolicy         string
 	RequestedLimitBytes string
@@ -37,11 +45,18 @@ type AcquireWorkspaceRequest struct {
 
 type AcquireWorkspaceResponse struct {
 	WorkspaceID string `json:"workspaceId"`
+	WorkerPath  string `json:"workerPath,omitempty"`
+}
+
+type BeginWorkspaceUseResponse struct {
+	WorkspaceUseLeaseID string `json:"workspaceUseLeaseId"`
+	Purpose             string `json:"purpose,omitempty"`
 }
 
 type RunBuildRequest struct {
 	WorkerBootID       string
 	WorkspaceID        string
+	LeaseID            string
 	LeaseToken         string
 	ToolchainProfile   string
 	ResourcePolicyID   string
@@ -72,9 +87,13 @@ func newHostAgentClient(socketPath, workerID string, timeout time.Duration) (*ho
 		return nil, errors.New("worker id is required for host agent client")
 	}
 	if timeout <= 0 {
-		timeout = 10 * time.Second
+		timeout = 150 * time.Second
 	}
-	dialer := &net.Dialer{Timeout: timeout}
+	dialTimeout := timeout
+	if dialTimeout > 10*time.Second {
+		dialTimeout = 10 * time.Second
+	}
+	dialer := &net.Dialer{Timeout: dialTimeout}
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return dialer.DialContext(ctx, "unix", socketPath)
@@ -87,6 +106,18 @@ func newHostAgentClient(socketPath, workerID string, timeout time.Duration) (*ho
 			Transport: transport,
 			Timeout:   timeout,
 		},
+	}, nil
+}
+
+func leaseObject(leaseID, leaseToken string) (map[string]string, error) {
+	leaseID = strings.TrimSpace(leaseID)
+	leaseToken = strings.TrimSpace(leaseToken)
+	if leaseID == "" || leaseToken == "" {
+		return nil, errors.New("host agent request requires both leaseId and leaseToken")
+	}
+	return map[string]string{
+		"leaseId":    leaseID,
+		"leaseToken": leaseToken,
 	}, nil
 }
 
@@ -105,7 +136,7 @@ func (c *hostAgentClient) call(ctx context.Context, requestID, operation string,
 		return fmt.Errorf("marshal host agent %s request: %w", operation, err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://host-agent.local/v1/op", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://host-agent.local"+hostAgentPath, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("build host agent %s request: %w", operation, err)
 	}
@@ -124,9 +155,33 @@ func (c *hostAgentClient) call(ctx context.Context, requestID, operation string,
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("host agent %s rejected with HTTP %d: %s", operation, resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
-	if out != nil && len(bytes.TrimSpace(respBody)) > 0 {
-		if err := json.Unmarshal(respBody, out); err != nil {
-			return fmt.Errorf("decode host agent %s response: %w", operation, err)
+
+	trimmed := bytes.TrimSpace(respBody)
+	if len(trimmed) == 0 {
+		if out != nil {
+			return fmt.Errorf("host agent %s returned empty response body", operation)
+		}
+		return nil
+	}
+
+	var env hostAgentResponseEnvelope
+	if err := json.Unmarshal(trimmed, &env); err != nil {
+		return fmt.Errorf("decode host agent %s envelope: %w", operation, err)
+	}
+	if env.APIVersion != hostAgentAPIVersion {
+		return fmt.Errorf("host agent %s returned unsupported apiVersion %d", operation, env.APIVersion)
+	}
+	if env.RequestID != requestID {
+		return fmt.Errorf("host agent %s requestId mismatch: got %q want %q", operation, env.RequestID, requestID)
+	}
+
+	if out != nil {
+		data := bytes.TrimSpace(env.Data)
+		if len(data) == 0 || bytes.Equal(data, []byte("null")) {
+			return fmt.Errorf("host agent %s returned empty data payload", operation)
+		}
+		if err := json.Unmarshal(data, out); err != nil {
+			return fmt.Errorf("decode host agent %s response data: %w", operation, err)
 		}
 	}
 	return nil
@@ -138,15 +193,22 @@ func (c *hostAgentClient) AcquireWorkspace(
 	identity build.AttemptIdentity,
 	req AcquireWorkspaceRequest,
 ) (AcquireWorkspaceResponse, error) {
+	lease, err := leaseObject(req.LeaseID, req.LeaseToken)
+	if err != nil {
+		return AcquireWorkspaceResponse{}, fmt.Errorf("AcquireWorkspace: %w", err)
+	}
 	fields := map[string]any{
 		"executionId":         identity.ExecutionID,
 		"buildAttemptId":      identity.BuildAttemptID,
 		"generation":          fmt.Sprintf("%d", identity.Generation),
 		"workerBootId":        req.WorkerBootID,
-		"lease":               req.LeaseToken,
+		"lease":               lease,
 		"quotaPolicy":         req.QuotaPolicy,
 		"requestedLimitBytes": req.RequestedLimitBytes,
 		"toolchainPolicy":     req.ToolchainPolicy,
+	}
+	if identity.BuildJobID != "" {
+		fields["buildJobId"] = identity.BuildJobID
 	}
 	var resp AcquireWorkspaceResponse
 	if err := c.call(ctx, requestID, "AcquireWorkspace", fields, &resp); err != nil {
@@ -158,24 +220,70 @@ func (c *hostAgentClient) AcquireWorkspace(
 	return resp, nil
 }
 
+func (c *hostAgentClient) BeginWorkspaceUse(
+	ctx context.Context,
+	requestID string,
+	identity build.AttemptIdentity,
+	workspaceID, purpose string,
+) (BeginWorkspaceUseResponse, error) {
+	fields := map[string]any{
+		"executionId":    identity.ExecutionID,
+		"buildAttemptId": identity.BuildAttemptID,
+		"generation":     fmt.Sprintf("%d", identity.Generation),
+		"workspaceId":    workspaceID,
+		"purpose":        purpose,
+	}
+	var resp BeginWorkspaceUseResponse
+	if err := c.call(ctx, requestID, "BeginWorkspaceUse", fields, &resp); err != nil {
+		return BeginWorkspaceUseResponse{}, err
+	}
+	if strings.TrimSpace(resp.WorkspaceUseLeaseID) == "" {
+		return BeginWorkspaceUseResponse{}, errors.New("host agent BeginWorkspaceUse returned empty workspaceUseLeaseId")
+	}
+	return resp, nil
+}
+
+func (c *hostAgentClient) EndWorkspaceUse(
+	ctx context.Context,
+	requestID string,
+	identity build.AttemptIdentity,
+	workspaceID, workspaceUseLeaseID string,
+) error {
+	fields := map[string]any{
+		"executionId":         identity.ExecutionID,
+		"buildAttemptId":      identity.BuildAttemptID,
+		"generation":          fmt.Sprintf("%d", identity.Generation),
+		"workspaceId":         workspaceID,
+		"workspaceUseLeaseId": workspaceUseLeaseID,
+	}
+	return c.call(ctx, requestID, "EndWorkspaceUse", fields, nil)
+}
+
 func (c *hostAgentClient) RunBuild(
 	ctx context.Context,
 	requestID string,
 	identity build.AttemptIdentity,
 	req RunBuildRequest,
 ) (RunBuildResponse, error) {
+	lease, err := leaseObject(req.LeaseID, req.LeaseToken)
+	if err != nil {
+		return RunBuildResponse{}, fmt.Errorf("RunBuild: %w", err)
+	}
 	fields := map[string]any{
 		"executionId":        identity.ExecutionID,
 		"buildAttemptId":     identity.BuildAttemptID,
 		"generation":         fmt.Sprintf("%d", identity.Generation),
 		"workerBootId":       req.WorkerBootID,
 		"workspaceId":        req.WorkspaceID,
-		"lease":              req.LeaseToken,
+		"lease":              lease,
 		"toolchainProfile":   req.ToolchainProfile,
 		"resourcePolicyId":   req.ResourcePolicyID,
 		"sourceRelativePath": req.SourceRelativePath,
 		"sourceSHA256":       req.SourceSHA256,
 		"deadline":           req.Deadline,
+	}
+	if identity.BuildJobID != "" {
+		fields["buildJobId"] = identity.BuildJobID
 	}
 	var resp RunBuildResponse
 	if err := c.call(ctx, requestID, "RunBuild", fields, &resp); err != nil {

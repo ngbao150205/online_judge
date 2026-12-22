@@ -2,8 +2,13 @@ package build
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -27,9 +32,16 @@ type OCILinuxResources struct {
 }
 
 // OCISpec is a minimal, SDK-independent OCI runtime specification for build sandboxes.
+// OCIUser specifies the numeric UID/GID for the sandboxed build process.
+type OCIUser struct {
+	UID uint32
+	GID uint32
+}
+
 type OCISpec struct {
 	ContainerID     string
 	ImageRef        string
+	User            *OCIUser
 	Args            []string
 	Env             []string
 	WorkingDir      string
@@ -43,14 +55,14 @@ type OCISpec struct {
 
 // ContainerdTaskResult reports the outcome of a finished containerd task.
 type ContainerdTaskResult struct {
-	ExitCode   uint32
-	OOMKilled  bool
-	Duration   time.Duration
-	CPUTimeMs  uint64
-	Stdout     string
-	Stderr     string
-	TimedOut   bool
-	Cancelled  bool
+	ExitCode  uint32
+	OOMKilled bool
+	Duration  time.Duration
+	CPUTimeMs uint64
+	Stdout    string
+	Stderr    string
+	TimedOut  bool
+	Cancelled bool
 }
 
 // ContainerdClient abstracts the real containerd gRPC client so lifecycle
@@ -116,9 +128,18 @@ func BuildOCISpec(prep RuntimePrepareSpec, input Input, imageRef, workspaceDir s
 		workDir = strings.TrimSpace(input.Plan.WorkingDirectory)
 	}
 
+	if (input.ProcessUID == 0) != (input.ProcessGID == 0) {
+		return OCISpec{}, errors.New("OCI build spec requires both non-zero ProcessUID and ProcessGID")
+	}
+	var user *OCIUser
+	if input.ProcessUID != 0 && input.ProcessGID != 0 {
+		user = &OCIUser{UID: input.ProcessUID, GID: input.ProcessGID}
+	}
+
 	return OCISpec{
 		ContainerID:     containerID,
 		ImageRef:        imageRef,
+		User:            user,
 		Args:            args,
 		Env:             env,
 		WorkingDir:      workDir,
@@ -219,6 +240,8 @@ func (r *ContainerdSandboxRuntime) RunBuildWithClient(
 
 	res.Evidence.ProcessExited = true
 	res.Evidence.TerminationObserved = true
+	exitCode := int(taskRes.ExitCode)
+	res.Evidence.ExitCode = &exitCode
 	res.Evidence.DurationNanos = taskRes.Duration.Nanoseconds()
 	res.ContainerEvidence.TerminationVerified = true
 	res.ContainerEvidence.CPUTimeMs = taskRes.CPUTimeMs
@@ -234,6 +257,97 @@ func (r *ContainerdSandboxRuntime) RunBuildWithClient(
 		res.InfrastructureErrorCode = "BUILD_OOM_KILLED"
 	case taskRes.ExitCode != 0:
 		res.CompilerRejected = true
+	default:
+		if workspaceDir != "" {
+			if artifact, artErr := stageLocalArtifact(workspaceDir, input); artErr == nil {
+				res.StagedArtifact = artifact
+			}
+		}
 	}
 	return res
+}
+
+type localStagedArtifact struct {
+	path     string
+	file     *os.File
+	metadata StagedArtifactMetadata
+}
+
+func (a *localStagedArtifact) Read(p []byte) (int, error) {
+	if a.file == nil {
+		f, err := os.Open(a.path)
+		if err != nil {
+			return 0, err
+		}
+		a.file = f
+	}
+	return a.file.Read(p)
+}
+
+func (a *localStagedArtifact) Close() error {
+	if a.file != nil {
+		err := a.file.Close()
+		a.file = nil
+		return err
+	}
+	return nil
+}
+
+func (a *localStagedArtifact) Metadata() StagedArtifactMetadata {
+	return a.metadata
+}
+
+func (a *localStagedArtifact) MarshalJSON() ([]byte, error) {
+	return json.Marshal(a.metadata)
+}
+
+func stageLocalArtifact(workspaceDir string, input Input) (StagedArtifact, error) {
+	outName := "a.out"
+	if len(input.Plan.Artifact.Paths) > 0 {
+		outName = filepath.Clean(input.Plan.Artifact.Paths[0])
+	}
+	if outName == "" || outName == "." || outName == ".." || filepath.IsAbs(outName) {
+		return nil, os.ErrInvalid
+	}
+
+	cleanWS := filepath.Clean(workspaceDir)
+	outPath := filepath.Join(cleanWS, outName)
+	rel, err := filepath.Rel(cleanWS, outPath)
+	if err != nil || rel == ".." || (len(rel) >= 3 && rel[:3] == ".."+string(filepath.Separator)) {
+		return nil, os.ErrInvalid
+	}
+
+	f, err := os.Open(outPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
+		return nil, os.ErrNotExist
+	}
+
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return nil, err
+	}
+
+	kind := input.Plan.Artifact.Kind
+	if kind == "" {
+		kind = "executable"
+	}
+
+	return &localStagedArtifact{
+		path: outPath,
+		metadata: StagedArtifactMetadata{
+			Kind:            kind,
+			SizeBytes:       uint64(info.Size()),
+			SHA256:          "sha256:" + hex.EncodeToString(h.Sum(nil)),
+			Platform:        input.Plan.Key.Platform,
+			ABIProfile:      input.Plan.ABIProfile,
+			ToolchainDigest: input.Plan.ImageDigest,
+			RuntimeDigest:   input.Plan.RuntimeDigest,
+		},
+	}, nil
 }

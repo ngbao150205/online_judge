@@ -9,20 +9,31 @@ import (
 	"kltn-worker/internal/build"
 )
 
+// WorkspaceLease mirrors the validated lease object in protocol.go.
+type WorkspaceLease struct {
+	LeaseID    string `json:"leaseId"`
+	LeaseToken string `json:"leaseToken"`
+}
+
 // RunBuildRequest mirrors the validated JSON fields declared for the RunBuild
-// operation in protocol.go.
+// operation in protocol.go (including envelope fields so strict decoding succeeds).
 type RunBuildRequest struct {
-	ExecutionID        string `json:"executionId"`
-	BuildAttemptID     string `json:"buildAttemptId"`
-	Generation         string `json:"generation"`
-	WorkerBootID       string `json:"workerBootId"`
-	WorkspaceID        string `json:"workspaceId"`
-	Lease              string `json:"lease"`
-	ToolchainProfile   string `json:"toolchainProfile"`
-	ResourcePolicyID   string `json:"resourcePolicyId"`
-	SourceRelativePath string `json:"sourceRelativePath"`
-	SourceSHA256       string `json:"sourceSHA256"`
-	Deadline           string `json:"deadline"`
+	APIVersion         int            `json:"apiVersion"`
+	RequestID          string         `json:"requestId"`
+	Operation          string         `json:"operation"`
+	WorkerID           string         `json:"workerId"`
+	ExecutionID        string         `json:"executionId"`
+	BuildJobID         string         `json:"buildJobId,omitempty"`
+	BuildAttemptID     string         `json:"buildAttemptId"`
+	Generation         string         `json:"generation"`
+	WorkerBootID       string         `json:"workerBootId"`
+	WorkspaceID        string         `json:"workspaceId"`
+	Lease              WorkspaceLease `json:"lease"`
+	ToolchainProfile   string         `json:"toolchainProfile"`
+	ResourcePolicyID   string         `json:"resourcePolicyId"`
+	SourceRelativePath string         `json:"sourceRelativePath"`
+	SourceSHA256       string         `json:"sourceSHA256"`
+	Deadline           string         `json:"deadline"`
 }
 
 // BuildExecutor is implemented by *BuildRunner and allows injecting fakes in tests.
@@ -50,6 +61,9 @@ func NewRunBuildHandler(runner BuildExecutor, resolve BuildInputResolver) Operat
 		deadline, err := time.Parse(time.RFC3339Nano, req.Deadline)
 		if err != nil {
 			return OperationResult{}, fmt.Errorf("%w: invalid deadline", ErrProtocolRequest)
+		}
+		if !deadline.After(time.Now().UTC()) {
+			return OperationResult{}, fmt.Errorf("%w: deadline already expired", ErrProtocolRequest)
 		}
 
 		runCtx, cancel := context.WithDeadline(ctx, deadline)

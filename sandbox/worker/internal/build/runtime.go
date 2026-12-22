@@ -73,15 +73,15 @@ func (r *DockerSandboxRuntime) Cleanup(_ context.Context, attempt AttemptIdentit
 
 // ContainerdConfig holds production containerd runtime settings for Linux/EKS.
 type ContainerdConfig struct {
-	SocketPath    string
-	Namespace     string
-	Snapshotter   string
-	RuntimeClass  string
-	Client        ContainerdClient
-	ImageRef      string
-	WorkspaceRoot string
+	SocketPath     string
+	Namespace      string
+	Snapshotter    string
+	RuntimeClass   string
+	Client         ContainerdClient
+	ImageRef       string
+	WorkspaceRoot  string
 	MemoryLimitMiB uint64
-	PidsLimit     int64
+	PidsLimit      int64
 }
 
 // ContainerdSandboxRuntime is the P3 Linux/containerd implementation skeleton.
@@ -158,11 +158,25 @@ func (r *ContainerdSandboxRuntime) RunBuild(ctx context.Context, input Input) Sa
 		PidsLimit:      r.cfg.PidsLimit,
 	}
 
-	workspaceDir := ""
-	if r.cfg.WorkspaceRoot != "" {
-		workspaceDir = r.cfg.WorkspaceRoot + "/" + input.BuildAttemptID
+	workspaceDir := strings.TrimSpace(input.WorkspacePath)
+	if workspaceDir == "" && r.cfg.WorkspaceRoot != "" {
+		wsID := input.WorkspaceID
+		if wsID == "" {
+			wsID = input.BuildAttemptID
+		}
+		workspaceDir = r.cfg.WorkspaceRoot + "/" + wsID
 	}
-	return r.RunBuildWithClient(ctx, r.cfg.Client, prep, input, r.cfg.ImageRef, workspaceDir)
+	imageRef := strings.TrimSpace(input.Plan.ImageReference)
+	if imageRef == "" {
+		imageRef = strings.TrimSpace(r.cfg.ImageRef)
+	}
+	if imageRef == "" {
+		return SandboxResult{
+			InfrastructureErrorCode: "CONTAINERD_IMAGE_REFERENCE_MISSING",
+			Evidence:                TerminationEvidence{Attempt: prep.Attempt},
+		}
+	}
+	return r.RunBuildWithClient(ctx, r.cfg.Client, prep, input, imageRef, workspaceDir)
 }
 
 func (r *ContainerdSandboxRuntime) Cleanup(_ context.Context, attempt AttemptIdentity) error {

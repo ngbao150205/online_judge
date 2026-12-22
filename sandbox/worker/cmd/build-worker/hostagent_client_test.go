@@ -26,41 +26,79 @@ func TestHostAgentClientLifecycleOverUDS(t *testing.T) {
 	}
 	defer listener.Close()
 
+	const (
+		leaseID    = "55555555-5555-4555-8555-555555555555"
+		leaseToken = "lease.0123456789abcdef0123456789abcdef0123456789a"
+		bootID     = "44444444-4444-4444-8444-444444444444"
+		wsID       = "66666666-6666-4666-8666-666666666666"
+		runID      = "77777777-7777-4777-8777-777777777777"
+		cancelID   = "88888888-8888-4888-8888-888888888888"
+		shaHex     = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	)
+
 	var seenOps []string
+	mismatchReqID := false
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/op", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v1", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.RawQuery != "" {
+			http.Error(w, "bad method or query", http.StatusNotFound)
+			return
+		}
 		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		reqID, _ := body["requestId"].(string)
 		op, _ := body["operation"].(string)
 		seenOps = append(seenOps, op)
-		w.Header().Set("Content-Type", "application/json")
+
+		if op == "AcquireWorkspace" || op == "RunBuild" {
+			lease, ok := body["lease"].(map[string]any)
+			if !ok || len(lease) != 2 || lease["leaseId"] != leaseID || lease["leaseToken"] != leaseToken {
+				http.Error(w, "invalid lease object", http.StatusBadRequest)
+				return
+			}
+		}
+
+		respReqID := reqID
+		if mismatchReqID {
+			respReqID = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+		}
+
+		var data any
 		switch op {
 		case "AcquireWorkspace":
-			_ = json.NewEncoder(w).Encode(map[string]any{"workspaceId": "ws-1"})
+			data = map[string]any{"workspaceId": wsID}
 		case "RunBuild":
-			_ = json.NewEncoder(w).Encode(map[string]any{"runId": "run-1"})
+			data = map[string]any{"runId": runID}
 		case "GetBuildResult":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"runId":               "run-1",
+			data = map[string]any{
+				"runId":               runID,
 				"status":              "SUCCEEDED",
-				"resultDigest":        "abc123",
+				"resultDigest":        shaHex,
 				"artifactDisposition": "STAGED",
-			})
+			}
 		case "CancelBuild", "ReleaseWorkspace":
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+			data = map[string]any{"ok": true}
 		default:
 			http.Error(w, "unknown op", http.StatusBadRequest)
+			return
 		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"apiVersion": 1,
+			"requestId":  respReqID,
+			"data":       data,
+		})
 	})
 
 	srv := &http.Server{Handler: mux}
 	go srv.Serve(listener)
 	defer srv.Close()
 
-	client, err := newHostAgentClient(socketPath, "worker-1", 2*time.Second)
+	client, err := newHostAgentClient(socketPath, "build-worker-01", 2*time.Second)
 	if err != nil {
 		t.Fatalf("newHostAgentClient: %v", err)
 	}
@@ -72,40 +110,57 @@ func TestHostAgentClientLifecycleOverUDS(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	ws, err := client.AcquireWorkspace(ctx, "req-1", identity, AcquireWorkspaceRequest{
-		WorkerBootID:        "boot-1",
-		LeaseToken:          "lease.token",
+	if _, err := client.AcquireWorkspace(ctx, "a0000000-0000-4000-8000-000000000000", identity, AcquireWorkspaceRequest{
+		WorkerBootID:        bootID,
+		LeaseToken:          leaseToken,
 		QuotaPolicy:         "default",
 		RequestedLimitBytes: "1048576",
-		ToolchainPolicy:     "cpp20",
+		ToolchainPolicy:     "linux-amd64-cpp-gcc14",
+	}); err == nil {
+		t.Fatalf("expected error when LeaseID is empty")
+	}
+
+	ws, err := client.AcquireWorkspace(ctx, "a0000000-0000-4000-8000-000000000001", identity, AcquireWorkspaceRequest{
+		WorkerBootID:        bootID,
+		LeaseID:             leaseID,
+		LeaseToken:          leaseToken,
+		QuotaPolicy:         "default",
+		RequestedLimitBytes: "1048576",
+		ToolchainPolicy:     "linux-amd64-cpp-gcc14",
 	})
-	if err != nil || ws.WorkspaceID != "ws-1" {
+	if err != nil || ws.WorkspaceID != wsID {
 		t.Fatalf("AcquireWorkspace failed: ws=%+v err=%v", ws, err)
 	}
-	run, err := client.RunBuild(ctx, "req-2", identity, RunBuildRequest{
-		WorkerBootID:       "boot-1",
+	run, err := client.RunBuild(ctx, "a0000000-0000-4000-8000-000000000002", identity, RunBuildRequest{
+		WorkerBootID:       bootID,
 		WorkspaceID:        ws.WorkspaceID,
-		LeaseToken:         "lease.token",
-		ToolchainProfile:   "cpp20",
+		LeaseID:            leaseID,
+		LeaseToken:         leaseToken,
+		ToolchainProfile:   "linux-amd64-cpp-gcc14",
 		ResourcePolicyID:   "default",
 		SourceRelativePath: "main.cpp",
-		SourceSHA256:       "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-		Deadline:           time.Now().Add(time.Minute).UTC().Format(time.RFC3339),
+		SourceSHA256:       shaHex,
+		Deadline:           time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano),
 	})
-	if err != nil || run.RunID != "run-1" {
+	if err != nil || run.RunID != runID {
 		t.Fatalf("RunBuild failed: run=%+v err=%v", run, err)
 	}
-	res, err := client.GetBuildResult(ctx, "req-3", identity, ws.WorkspaceID, run.RunID)
+	res, err := client.GetBuildResult(ctx, "a0000000-0000-4000-8000-000000000003", identity, ws.WorkspaceID, run.RunID)
 	if err != nil || res.Status != "SUCCEEDED" {
 		t.Fatalf("GetBuildResult failed: res=%+v err=%v", res, err)
 	}
-	if err := client.CancelBuild(ctx, "req-4", identity, ws.WorkspaceID, run.RunID, "cancel-1", "WORKER_ABORT"); err != nil {
+	if err := client.CancelBuild(ctx, "a0000000-0000-4000-8000-000000000004", identity, ws.WorkspaceID, run.RunID, cancelID, "WORKER_ABORT"); err != nil {
 		t.Fatalf("CancelBuild failed: %v", err)
 	}
-	if err := client.ReleaseWorkspace(ctx, "req-5", identity, ws.WorkspaceID, "BUILD_COMPLETE"); err != nil {
+	if err := client.ReleaseWorkspace(ctx, "a0000000-0000-4000-8000-000000000005", identity, ws.WorkspaceID, "BUILD_COMPLETE"); err != nil {
 		t.Fatalf("ReleaseWorkspace failed: %v", err)
 	}
 	if len(seenOps) != 5 {
 		t.Fatalf("expected 5 ops, got %d (%v)", len(seenOps), seenOps)
+	}
+
+	mismatchReqID = true
+	if _, err := client.GetBuildResult(ctx, "a0000000-0000-4000-8000-000000000006", identity, ws.WorkspaceID, run.RunID); err == nil {
+		t.Fatalf("expected error on response requestId mismatch")
 	}
 }

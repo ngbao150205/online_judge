@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -16,7 +17,10 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -27,20 +31,24 @@ import (
 )
 
 type config struct {
-	target             string
-	serverName         string
-	caFile             string
-	certFile           string
-	keyFile            string
-	hostAgentSocket    string
-	workerID           string
-	bootID             string
-	hostID             string
-	profile            string
-	capability         string
-	maxSlots           uint64
-	leaseRenewInterval time.Duration
-	shutdownTimeout    time.Duration
+	target              string
+	serverName          string
+	caFile              string
+	certFile            string
+	keyFile             string
+	hostAgentSocket     string
+	hostAgentTimeout    time.Duration
+	workerID            string
+	bootID              string
+	hostID              string
+	profile             string
+	capability          string
+	maxSlots            uint64
+	leaseRenewInterval  time.Duration
+	shutdownTimeout     time.Duration
+	quotaPolicy         string
+	workspaceQuotaBytes int64
+	resourcePolicyID    string
 }
 
 type attemptParams struct {
@@ -77,6 +85,7 @@ func parseFlags() (config, attemptParams) {
 	flag.StringVar(&cfg.certFile, "cert", "", "Worker client certificate PEM path")
 	flag.StringVar(&cfg.keyFile, "key", "", "Worker client private key PEM path")
 	flag.StringVar(&cfg.hostAgentSocket, "host-agent-socket", "", "Host Agent UDS socket path")
+	flag.DurationVar(&cfg.hostAgentTimeout, "host-agent-timeout", 150*time.Second, "Timeout for synchronous Host Agent UDS operations")
 	flag.StringVar(&cfg.workerID, "worker-id", "", "Provisioned Worker ID")
 	flag.StringVar(&cfg.bootID, "boot-id", "", "Worker boot identity")
 	flag.StringVar(&cfg.hostID, "host-id", "", "Stable host identity")
@@ -85,6 +94,9 @@ func parseFlags() (config, attemptParams) {
 	flag.Uint64Var(&cfg.maxSlots, "max-slots", 1, "Maximum concurrent build slots")
 	flag.DurationVar(&cfg.leaseRenewInterval, "lease-renew-interval", 15*time.Second, "Interval between build lease renewals")
 	flag.DurationVar(&cfg.shutdownTimeout, "shutdown-timeout", 10*time.Second, "Graceful shutdown timeout")
+	flag.StringVar(&cfg.quotaPolicy, "quota-policy", "default", "Host Agent workspace quota policy")
+	flag.Int64Var(&cfg.workspaceQuotaBytes, "workspace-quota-bytes", 134217728, "Requested Btrfs workspace quota in bytes")
+	flag.StringVar(&cfg.resourcePolicyID, "resource-policy-id", "default", "Host Agent resource policy ID")
 
 	flag.StringVar(&attempt.executionID, "execution-id", "", "Optional single-shot execution ID")
 	flag.StringVar(&attempt.buildJobID, "build-job-id", "", "Optional single-shot build job ID")
@@ -114,6 +126,8 @@ func validateConfig(cfg config) error {
 		{"host-id", cfg.hostID},
 		{"profile", cfg.profile},
 		{"capability", cfg.capability},
+		{"quota-policy", cfg.quotaPolicy},
+		{"resource-policy-id", cfg.resourcePolicyID},
 	}
 	for _, field := range required {
 		if strings.TrimSpace(field.value) == "" {
@@ -128,6 +142,12 @@ func validateConfig(cfg config) error {
 	}
 	if cfg.shutdownTimeout <= 0 {
 		return errors.New("--shutdown-timeout must be positive")
+	}
+	if cfg.hostAgentTimeout <= 0 {
+		return errors.New("--host-agent-timeout must be positive")
+	}
+	if cfg.workspaceQuotaBytes <= 0 {
+		return errors.New("--workspace-quota-bytes must be greater than 0")
 	}
 	return nil
 }
@@ -166,6 +186,82 @@ func verifySourceDigest(payload []byte, expectedHex string) (string, error) {
 	return actualHex, nil
 }
 
+func stageSourceFile(workspaceDir, relPath string, payload []byte) error {
+	if !filepath.IsAbs(workspaceDir) || filepath.Clean(workspaceDir) != workspaceDir {
+		return errors.New("workspace path from host agent must be absolute and clean")
+	}
+	if relPath == "" || strings.HasPrefix(relPath, "/") || strings.ContainsAny(relPath, "\\\x00\r\n") {
+		return errors.New("invalid source relative path")
+	}
+	cleanRel := filepath.Clean(filepath.FromSlash(relPath))
+	if cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, ".."+string(filepath.Separator)) {
+		return errors.New("source relative path escapes workspace")
+	}
+	rootInfo, err := os.Lstat(workspaceDir)
+	if err != nil || !rootInfo.IsDir() || rootInfo.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("workspace directory invalid or symlink: %s", workspaceDir)
+	}
+	destPath := filepath.Join(workspaceDir, cleanRel)
+	relCheck, err := filepath.Rel(workspaceDir, destPath)
+	if err != nil || relCheck != cleanRel {
+		return errors.New("staged source path escaped workspace root")
+	}
+	if parentRel := filepath.Dir(cleanRel); parentRel != "." {
+		cur := workspaceDir
+		for _, seg := range strings.Split(parentRel, string(filepath.Separator)) {
+			cur = filepath.Join(cur, seg)
+			if err := os.Mkdir(cur, 0o750); err != nil && !errors.Is(err, os.ErrExist) {
+				return fmt.Errorf("create source parent dir: %w", err)
+			}
+			segInfo, err := os.Lstat(cur)
+			if err != nil || !segInfo.IsDir() || segInfo.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("source parent path invalid or symlink: %s", cur)
+			}
+		}
+	}
+	f, err := os.OpenFile(destPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
+	if err != nil {
+		return fmt.Errorf("open staged source file: %w", err)
+	}
+	n, writeErr := f.Write(payload)
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	if writeErr != nil {
+		return fmt.Errorf("write staged source file: %w", writeErr)
+	}
+	if n != len(payload) {
+		return errors.New("short write while staging source file")
+	}
+	if syncErr != nil {
+		return fmt.Errorf("sync staged source file: %w", syncErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close staged source file: %w", closeErr)
+	}
+	return nil
+}
+
+func newUUIDv4() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+func sourceRelativePathForLanguage(language string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(language)) {
+	case "cpp":
+		return "main.cpp", nil
+	case "python":
+		return "main.py", nil
+	default:
+		return "", fmt.Errorf("unsupported build language %q for source filename", language)
+	}
+}
+
 func executeAttempt(
 	ctx context.Context,
 	client workerv1.WorkerGatewayClient,
@@ -174,7 +270,10 @@ func executeAttempt(
 	connection *workerv1.ConnectionMetadata,
 	attempt attemptParams,
 	renewInterval time.Duration,
-) (attemptOutcome, error) {
+	quotaPolicy string,
+	workspaceQuotaBytes int64,
+	resourcePolicyID string,
+) (outcome attemptOutcome, retErr error) {
 	ref := &workerv1.AttemptRef{
 		ExecutionId:       attempt.executionID,
 		BuildJobId:        attempt.buildJobID,
@@ -197,8 +296,14 @@ func executeAttempt(
 		return attemptOutcome{}, fmt.Errorf("build claim rejected: %s", claim.GetSafeErrorCode())
 	}
 
+	type renewResult struct {
+		seq uint64
+		err error
+	}
+	workCtx, cancelWork := context.WithCancelCause(ctx)
+	defer cancelWork(nil)
 	renewCtx, cancelRenew := context.WithCancel(ctx)
-	renewDone := make(chan uint64, 1)
+	renewDone := make(chan renewResult, 1)
 	go func() {
 		defer close(renewDone)
 		ticker := time.NewTicker(renewInterval)
@@ -207,7 +312,7 @@ func executeAttempt(
 		for {
 			select {
 			case <-renewCtx.Done():
-				renewDone <- seq
+				renewDone <- renewResult{seq: seq}
 				return
 			case <-ticker.C:
 				seq++
@@ -220,14 +325,32 @@ func executeAttempt(
 					RenewalSequence: seq,
 				})
 				if renewErr != nil {
-					renewDone <- seq - 1
+					if renewCtx.Err() != nil {
+						renewDone <- renewResult{seq: seq - 1}
+						return
+					}
+					cause := fmt.Errorf("renew build lease: %w", renewErr)
+					cancelWork(cause)
+					renewDone <- renewResult{seq: seq - 1, err: cause}
 					return
 				}
 			}
 		}
 	}()
+	renewStopped := false
+	stopRenew := func() renewResult {
+		cancelRenew()
+		renewStopped = true
+		return <-renewDone
+	}
+	defer func() {
+		if !renewStopped {
+			cancelRenew()
+			<-renewDone
+		}
+	}()
 
-	inputResp, fetchErr := client.FetchBuildInput(ctx, &workerv1.BuildInputRequest{
+	inputResp, fetchErr := client.FetchBuildInput(workCtx, &workerv1.BuildInputRequest{
 		Connection: connection,
 		Attempt:    ref,
 		RequestId:  fmt.Sprintf("bw-fetch-%s", attempt.attemptID),
@@ -235,9 +358,10 @@ func executeAttempt(
 		SourceRef:  attempt.sourceRef,
 		LeaseToken: claim.GetLeaseToken(),
 	})
-	cancelRenew()
-	renewals := <-renewDone
 	if fetchErr != nil {
+		if cause := context.Cause(workCtx); cause != nil && !errors.Is(cause, context.Canceled) {
+			return attemptOutcome{}, cause
+		}
 		return attemptOutcome{}, fmt.Errorf("fetch build input: %w", fetchErr)
 	}
 
@@ -252,61 +376,146 @@ func executeAttempt(
 		return attemptOutcome{}, errors.New("build input omitted language or immutable_config")
 	}
 
-	outcome := attemptOutcome{
+	outcome = attemptOutcome{
 		ExecutionID: attempt.executionID,
 		BuildJobID:  attempt.buildJobID,
 		AttemptID:   attempt.attemptID,
 		Generation:  attempt.generation,
 		LeaseID:     claim.GetLeaseId(),
 		SourceHash:  actualHash,
-		Renewals:    renewals,
 	}
 
 	backendInput := buildBackendInput(attempt, inputResp)
-	if _, err := build.ValidateBuildInput(backendInput); err != nil {
+	validatedInput, err := build.ValidateBuildInput(backendInput)
+	if err != nil {
 		return attemptOutcome{}, fmt.Errorf("validate backend build input: %w", err)
 	}
 
 	if hostAgent != nil {
 		identity := backendInput.ClaimedAttempt
-		ws, err := hostAgent.AcquireWorkspace(ctx, fmt.Sprintf("bw-acq-%s", attempt.attemptID), identity, AcquireWorkspaceRequest{
+		srcRelPath, err := sourceRelativePathForLanguage(validatedInput.Language)
+		if err != nil {
+			return attemptOutcome{}, err
+		}
+
+		acqReqID, err := newUUIDv4()
+		if err != nil {
+			return attemptOutcome{}, fmt.Errorf("generate AcquireWorkspace requestId: %w", err)
+		}
+		ws, err := hostAgent.AcquireWorkspace(workCtx, acqReqID, identity, AcquireWorkspaceRequest{
 			WorkerBootID:        workerBootID,
+			LeaseID:             claim.GetLeaseId(),
 			LeaseToken:          claim.GetLeaseToken(),
-			QuotaPolicy:         "default",
-			RequestedLimitBytes: "134217728",
+			QuotaPolicy:         quotaPolicy,
+			RequestedLimitBytes: strconv.FormatInt(workspaceQuotaBytes, 10),
 			ToolchainPolicy:     attempt.targetProfile,
 		})
 		if err != nil {
+			if cause := context.Cause(workCtx); cause != nil && !errors.Is(cause, context.Canceled) {
+				return attemptOutcome{}, cause
+			}
 			return attemptOutcome{}, err
 		}
 		outcome.WorkspaceID = ws.WorkspaceID
 		releaseReason := "BUILD_FAILED"
 		defer func() {
+			relReqID, idErr := newUUIDv4()
+			if idErr != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("generate ReleaseWorkspace requestId: %w", idErr))
+				return
+			}
 			relCtx, cancelRel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancelRel()
-			_ = hostAgent.ReleaseWorkspace(relCtx, fmt.Sprintf("bw-rel-%s", attempt.attemptID), identity, ws.WorkspaceID, releaseReason)
+			if relErr := hostAgent.ReleaseWorkspace(relCtx, relReqID, identity, ws.WorkspaceID, releaseReason); relErr != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("release workspace: %w", relErr))
+			}
 		}()
 
-		run, err := hostAgent.RunBuild(ctx, fmt.Sprintf("bw-run-%s", attempt.attemptID), identity, RunBuildRequest{
+		if strings.TrimSpace(ws.WorkerPath) == "" {
+			return attemptOutcome{}, errors.New("host agent AcquireWorkspace omitted workerPath")
+		}
+		beginReqID, err := newUUIDv4()
+		if err != nil {
+			return attemptOutcome{}, fmt.Errorf("generate BeginWorkspaceUse requestId: %w", err)
+		}
+		useLease, err := hostAgent.BeginWorkspaceUse(workCtx, beginReqID, identity, ws.WorkspaceID, "SOURCE_STAGING")
+		if err != nil {
+			if cause := context.Cause(workCtx); cause != nil && !errors.Is(cause, context.Canceled) {
+				return attemptOutcome{}, cause
+			}
+			return attemptOutcome{}, err
+		}
+		useEnded := false
+		endUse := func() error {
+			if useEnded {
+				return nil
+			}
+			useEnded = true
+			endReqID, idErr := newUUIDv4()
+			if idErr != nil {
+				return fmt.Errorf("generate EndWorkspaceUse requestId: %w", idErr)
+			}
+			endCtx, cancelEnd := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancelEnd()
+			if endErr := hostAgent.EndWorkspaceUse(endCtx, endReqID, identity, ws.WorkspaceID, useLease.WorkspaceUseLeaseID); endErr != nil {
+				return fmt.Errorf("end workspace use: %w", endErr)
+			}
+			return nil
+		}
+		defer func() {
+			if endErr := endUse(); endErr != nil {
+				retErr = errors.Join(retErr, endErr)
+			}
+		}()
+		if err := stageSourceFile(ws.WorkerPath, srcRelPath, inputResp.GetSource()); err != nil {
+			return attemptOutcome{}, err
+		}
+		if err := endUse(); err != nil {
+			return attemptOutcome{}, err
+		}
+		deadline := validatedInput.DeadlineAt
+		if deadline.IsZero() {
+			deadline = time.Now().Add(2 * time.Minute).UTC()
+		}
+		runReqID, err := newUUIDv4()
+		if err != nil {
+			return attemptOutcome{}, fmt.Errorf("generate RunBuild requestId: %w", err)
+		}
+		run, err := hostAgent.RunBuild(workCtx, runReqID, identity, RunBuildRequest{
 			WorkerBootID:       workerBootID,
 			WorkspaceID:        ws.WorkspaceID,
+			LeaseID:            claim.GetLeaseId(),
 			LeaseToken:         claim.GetLeaseToken(),
 			ToolchainProfile:   attempt.targetProfile,
-			ResourcePolicyID:   "default",
-			SourceRelativePath: "main",
+			ResourcePolicyID:   resourcePolicyID,
+			SourceRelativePath: srcRelPath,
 			SourceSHA256:       actualHash,
-			Deadline:           time.Now().Add(2 * time.Minute).UTC().Format(time.RFC3339),
+			Deadline:           deadline.UTC().Format(time.RFC3339Nano),
 		})
 		if err != nil {
+			if cause := context.Cause(workCtx); cause != nil && !errors.Is(cause, context.Canceled) {
+				return attemptOutcome{}, cause
+			}
 			return attemptOutcome{}, err
 		}
 		outcome.RunID = run.RunID
 
-		res, err := hostAgent.GetBuildResult(ctx, fmt.Sprintf("bw-res-%s", attempt.attemptID), identity, ws.WorkspaceID, run.RunID)
+		resReqID, err := newUUIDv4()
 		if err != nil {
-			cancelCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = hostAgent.CancelBuild(cancelCtx, fmt.Sprintf("bw-cancel-%s", attempt.attemptID), identity, ws.WorkspaceID, run.RunID, fmt.Sprintf("cancel-%s", attempt.attemptID), "WORKER_ABORT")
+			return attemptOutcome{}, fmt.Errorf("generate GetBuildResult requestId: %w", err)
+		}
+		res, err := hostAgent.GetBuildResult(workCtx, resReqID, identity, ws.WorkspaceID, run.RunID)
+		if err != nil {
+			if cancelReqID, idErr1 := newUUIDv4(); idErr1 == nil {
+				if cancelID, idErr2 := newUUIDv4(); idErr2 == nil {
+					cancelCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					_ = hostAgent.CancelBuild(cancelCtx, cancelReqID, identity, ws.WorkspaceID, run.RunID, cancelID, "WORKER_ABORT")
+					cancel()
+				}
+			}
+			if cause := context.Cause(workCtx); cause != nil && !errors.Is(cause, context.Canceled) {
+				return attemptOutcome{}, cause
+			}
 			return attemptOutcome{}, err
 		}
 		outcome.BuildStatus = res.Status
@@ -315,6 +524,11 @@ func executeAttempt(
 		}
 	}
 
+	rr := stopRenew()
+	outcome.Renewals = rr.seq
+	if rr.err != nil {
+		return attemptOutcome{}, rr.err
+	}
 	return outcome, nil
 }
 
@@ -340,7 +554,7 @@ func run() error {
 		cfg.target,
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)),
 		grpc.WithBlock(),
-		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(4<<20), grpc.MaxCallSendMsgSize(4<<20)),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(1<<20), grpc.MaxCallSendMsgSize(1<<20)),
 	)
 	if err != nil {
 		return fmt.Errorf("connect backend worker gateway: %w", err)
@@ -348,10 +562,17 @@ func run() error {
 	defer conn.Close()
 
 	client := workerv1.NewWorkerGatewayClient(conn)
-	stream, err := client.Control(ctx)
+	streamCtx, cancelStream := context.WithCancel(context.Background())
+	defer cancelStream()
+	hbCtx, cancelHB := context.WithCancelCause(ctx)
+	defer cancelHB(context.Canceled)
+	stream, err := client.Control(streamCtx)
 	if err != nil {
 		return fmt.Errorf("open control stream: %w", err)
 	}
+
+	stopRegCancel := context.AfterFunc(ctx, cancelStream)
+	defer stopRegCancel()
 
 	registerReqID := fmt.Sprintf("bw-register-%s-%d", cfg.workerID, time.Now().UnixNano())
 	if err := stream.Send(&workerv1.WorkerControlFrame{
@@ -383,28 +604,177 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("receive worker registration ack: %w", err)
 	}
+	if !stopRegCancel() {
+		return ctx.Err()
+	}
 	ack := frame.GetRegistered()
 	if ack == nil || ack.GetConnection() == nil {
 		return errors.New("backend returned empty registration acknowledgement")
 	}
 
+	hbInterval := time.Duration(ack.GetHeartbeatIntervalSeconds()) * time.Second
+	if hbInterval <= 0 {
+		hbInterval = 5 * time.Second
+	}
+	var activeSlots uint32
+	drainCh := make(chan string, 1)
+	drainAckCh := make(chan *workerv1.DrainAck, 1)
+	hbDone := make(chan struct{})
+	recvDone := make(chan struct{})
+
+	go func() {
+		defer close(recvDone)
+		for {
+			resp, recvErr := stream.Recv()
+			if recvErr != nil {
+				if hbCtx.Err() == nil {
+					cancelHB(fmt.Errorf("control stream closed: %w", recvErr))
+				}
+				return
+			}
+			if hbAck := resp.GetHeartbeatAck(); hbAck != nil {
+				switch hbAck.GetDisposition() {
+				case workerv1.MessageDisposition_REJECTED, workerv1.MessageDisposition_STALE_EPOCH:
+					cancelHB(fmt.Errorf("heartbeat rejected: %s", hbAck.GetDisposition().String()))
+					return
+				}
+			}
+			if dAck := resp.GetDrainAck(); dAck != nil {
+				fmt.Fprintf(os.Stderr, "build-worker: drained (status=%s, disposition=%s)\n", dAck.GetStatus().String(), dAck.GetDisposition().String())
+				select {
+				case drainAckCh <- dAck:
+				default:
+				}
+				return
+			}
+		}
+	}()
+
+	sendDrain := func(reason string) {
+		if reason == "" || streamCtx.Err() != nil {
+			_ = stream.CloseSend()
+			return
+		}
+		drainID := fmt.Sprintf("bw-drain-%s-e%d", cfg.workerID, ack.GetConnection().GetConnectionEpoch())
+		if sendErr := stream.Send(&workerv1.WorkerControlFrame{
+			ProtocolMajor: 1,
+			EventId:       drainID,
+			Body: &workerv1.WorkerControlFrame_Drain{
+				Drain: &workerv1.DrainRequest{
+					Connection: ack.GetConnection(),
+					DrainId:    drainID,
+					ReasonCode: reason,
+				},
+			},
+		}); sendErr != nil {
+			fmt.Fprintf(os.Stderr, "build-worker: send drain failed: %v\n", sendErr)
+		}
+		_ = stream.CloseSend()
+	}
+
+	go func() {
+		defer close(hbDone)
+		ticker := time.NewTicker(hbInterval)
+		defer ticker.Stop()
+		var seq uint64
+		for {
+			select {
+			case reason := <-drainCh:
+				sendDrain(reason)
+				return
+			case <-hbCtx.Done():
+				select {
+				case reason := <-drainCh:
+					sendDrain(reason)
+				case <-streamCtx.Done():
+				}
+				return
+			case <-streamCtx.Done():
+				return
+			case <-ticker.C:
+				seq++
+				eventID := fmt.Sprintf("bw-hb-%s-e%d-%d", cfg.workerID, ack.GetConnection().GetConnectionEpoch(), seq)
+				sendErr := stream.Send(&workerv1.WorkerControlFrame{
+					ProtocolMajor: 1,
+					EventId:       eventID,
+					Body: &workerv1.WorkerControlFrame_Heartbeat{
+						Heartbeat: &workerv1.HeartbeatRequest{
+							Connection:        ack.GetConnection(),
+							HeartbeatSequence: seq,
+							RenewalSequence:   seq,
+							Capacity: &workerv1.ResourceCapacity{
+								MaxSlots:    uint32(cfg.maxSlots),
+								ActiveSlots: atomic.LoadUint32(&activeSlots),
+							},
+							Healthy:   true,
+							RequestId: eventID,
+						},
+					},
+				})
+				if sendErr != nil {
+					if hbCtx.Err() == nil {
+						cancelHB(fmt.Errorf("send worker heartbeat: %w", sendErr))
+					}
+					return
+				}
+			}
+		}
+	}()
+
+	stopControl := func(drainReason string) {
+		cancelHB(context.Canceled)
+		select {
+		case drainCh <- drainReason:
+		default:
+		}
+		if drainReason != "" && streamCtx.Err() == nil {
+			timer := time.NewTimer(cfg.shutdownTimeout)
+			select {
+			case <-drainAckCh:
+			case <-recvDone:
+			case <-timer.C:
+			}
+			timer.Stop()
+		}
+		cancelStream()
+		<-hbDone
+		<-recvDone
+	}
+
 	if attempt.attemptID != "" {
-		hostAgent, err := newHostAgentClient(cfg.hostAgentSocket, cfg.workerID, 15*time.Second)
+		hostAgent, err := newHostAgentClient(cfg.hostAgentSocket, cfg.workerID, cfg.hostAgentTimeout)
 		if err != nil {
+			stopControl("")
 			return err
 		}
-		outcome, err := executeAttempt(ctx, client, hostAgent, cfg.bootID, ack.GetConnection(), attempt, cfg.leaseRenewInterval)
+		atomic.StoreUint32(&activeSlots, 1)
+		outcome, err := executeAttempt(hbCtx, client, hostAgent, cfg.bootID, ack.GetConnection(), attempt, cfg.leaseRenewInterval, cfg.quotaPolicy, cfg.workspaceQuotaBytes, cfg.resourcePolicyID)
+		atomic.StoreUint32(&activeSlots, 0)
+		cause := context.Cause(hbCtx)
+		drainReason := ""
+		if ctx.Err() != nil {
+			drainReason = "GRACEFUL_SHUTDOWN"
+		}
+		stopControl(drainReason)
 		if err != nil {
+			if cause != nil && !errors.Is(cause, context.Canceled) {
+				return fmt.Errorf("%w (control cause: %v)", err, cause)
+			}
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(outcome)
 	}
 
-	<-ctx.Done()
-	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), cfg.shutdownTimeout)
-	defer cancelShutdown()
-	_ = shutdownCtx
-	_ = stream.CloseSend()
+	<-hbCtx.Done()
+	cause := context.Cause(hbCtx)
+	drainReason := ""
+	if ctx.Err() != nil {
+		drainReason = "GRACEFUL_SHUTDOWN"
+	}
+	stopControl(drainReason)
+	if ctx.Err() == nil && cause != nil && !errors.Is(cause, context.Canceled) {
+		return cause
+	}
 	return nil
 }
 

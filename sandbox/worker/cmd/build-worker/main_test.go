@@ -9,20 +9,24 @@ import (
 
 func validTestConfig() config {
 	return config{
-		target:             "127.0.0.1:9443",
-		serverName:         "localhost",
-		caFile:             "/tmp/ca.pem",
-		certFile:           "/tmp/worker.pem",
-		keyFile:            "/tmp/worker.key",
-		hostAgentSocket:    "/run/host-agent.sock",
-		workerID:           "worker-1",
-		bootID:             "boot-1",
-		hostID:             "host-1",
-		profile:            "cpp20",
-		capability:         "build.cpp20",
-		maxSlots:           1,
-		leaseRenewInterval: 10 * time.Second,
-		shutdownTimeout:    5 * time.Second,
+		target:              "127.0.0.1:9443",
+		serverName:          "localhost",
+		caFile:              "/tmp/ca.pem",
+		certFile:            "/tmp/worker.pem",
+		keyFile:             "/tmp/worker.key",
+		hostAgentSocket:     "/run/host-agent.sock",
+		workerID:            "worker-1",
+		bootID:              "boot-1",
+		hostID:              "host-1",
+		profile:             "cpp20",
+		capability:          "build.cpp20",
+		maxSlots:            1,
+		leaseRenewInterval:  10 * time.Second,
+		shutdownTimeout:     5 * time.Second,
+		hostAgentTimeout:    150 * time.Second,
+		quotaPolicy:         "default",
+		workspaceQuotaBytes: 134217728,
+		resourcePolicyID:    "default",
 	}
 }
 
@@ -41,6 +45,24 @@ func TestValidateConfig(t *testing.T) {
 	zeroSlots.maxSlots = 0
 	if err := validateConfig(zeroSlots); err == nil {
 		t.Fatal("expected error when max-slots is 0")
+	}
+
+	zeroQuota := validTestConfig()
+	zeroQuota.workspaceQuotaBytes = 0
+	if err := validateConfig(zeroQuota); err == nil {
+		t.Fatal("expected error when workspace-quota-bytes is 0")
+	}
+
+	emptyPolicy := validTestConfig()
+	emptyPolicy.quotaPolicy = ""
+	if err := validateConfig(emptyPolicy); err == nil {
+		t.Fatal("expected error when quota-policy is empty")
+	}
+
+	emptyResPolicy := validTestConfig()
+	emptyResPolicy.resourcePolicyID = ""
+	if err := validateConfig(emptyResPolicy); err == nil {
+		t.Fatal("expected error when resource-policy-id is empty")
 	}
 }
 
