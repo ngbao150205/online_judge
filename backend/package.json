@@ -22,7 +22,11 @@
     "test:redis": "npm run build && RUN_REDIS_INTEGRATION=true RATE_LIMIT_ENABLED=false node --test tests/redis.integration.test.mjs",
     "db:generate": "prisma generate",
     "db:validate": "prisma validate",
-    "test:migrations": "npm run build && RUN_POSTGRES_INTEGRATION=true RATE_LIMIT_ENABLED=false node --test tests/migrations.integration.test.mjs"
+    "test:migrations": "npm run build && RUN_POSTGRES_INTEGRATION=true RATE_LIMIT_ENABLED=false node --test --test-reporter=tap tests/migrations.integration.test.mjs",
+    "proto:lint": "sh ../scripts/proto.sh lint",
+    "proto:generate": "sh ../scripts/proto.sh generate",
+    "proto:check": "sh ../scripts/proto-check.sh",
+    "worker:provision": "npm run build && node dist/src/workers/provision-worker.entry.js"
   },
   "keywords": [],
   "author": "",
@@ -30,6 +34,8 @@
   "type": "module",
   "dependencies": {
     "@aws-sdk/client-sqs": "^3.1129.0",
+    "@grpc/grpc-js": "1.14.5",
+    "@grpc/proto-loader": "0.8.1",
     "@prisma/adapter-pg": "^7.10.0",
     "@prisma/client": "^7.9.1",
     "bcryptjs": "^3.0.3",
@@ -42,6 +48,7 @@
     "nodemailer": "^9.1.0",
     "pg": "^8.23.0",
     "prisma": "^7.9.1",
+    "prom-client": "^15.1.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {

@@ -50,22 +50,313 @@ enum TestcaseStatus {
   SYSTEM_ERROR
 }
 
+enum ExecutionType {
+  PLAYGROUND
+  PROBLEM_TRIAL
+  PROBLEM_SUBMIT
+}
+
+enum ParentStatus {
+  CREATED
+  BUILDING
+  DISPATCHING
+  RUNNING
+  FINALIZING
+  STOPPING
+  COMPLETED
+  CANCELLED
+  EXPIRED
+  INTERRUPTED
+  SYSTEM_ERROR
+}
+
+enum BuildJobStatus {
+  PENDING
+  QUEUED
+  RUNNING
+  RETRY_WAIT
+  INTERRUPTED
+  SUCCEEDED
+  FAILED
+  CANCELLED
+}
+
+enum BuildFailureKind {
+  COMPILE_ERROR
+  BUILD_TIMEOUT
+  SYSTEM_ERROR
+  CONFIGURATION_ERROR
+}
+
+enum ArtifactLifecycle {
+  BUILDING
+  READY
+  FAILED
+  EXPIRED
+  DELETED
+}
+
+enum InteractiveSessionStatus {
+  PENDING
+  QUEUED
+  STARTING
+  RUNNING
+  STOPPING
+  COMPLETED
+  FAILED
+  EXPIRED
+  CANCELLED
+  INTERRUPTED
+}
+
+enum CheckerExecutionStatus {
+  PENDING
+  QUEUED
+  RUNNING
+  INTERRUPTED
+  COMPLETED
+  COMPLETED_WITH_SYSTEM_ERRORS
+  FAILED
+  CANCELLED
+}
+
+enum CheckerTaskStatus {
+  PENDING
+  QUEUED
+  RUNNING
+  INTERRUPTED
+  AC
+  WA
+  RE
+  TLE
+  MLE
+  OUTPUT_LIMIT_EXCEEDED
+  SYSTEM_ERROR
+  CANCELLED
+}
+
+enum OfficialEvaluationState {
+  PENDING
+  FINAL
+  INCOMPLETE
+}
+
+enum OfficialVerdict {
+  ACCEPTED
+  WRONG_ANSWER
+  RUNTIME_ERROR
+  TIME_LIMIT_EXCEEDED
+  MEMORY_LIMIT_EXCEEDED
+  OUTPUT_LIMIT_EXCEEDED
+  COMPILE_ERROR
+}
+
+enum IncompleteCause {
+  USER_CANCELLED
+  PARENT_DEADLINE
+  INTERRUPTED
+  BUILD_TIMEOUT
+  BUILD_SYSTEM_ERROR
+  CHECKER_SYSTEM_ERROR
+  FATAL_CHECKER_ERROR
+  SYSTEM_FAILURE
+}
+
+enum RuntimeSettlementStatus {
+  PENDING
+  UNRESOLVED
+  SETTLED
+}
+
+enum WorkerPool {
+  BUILD
+  INTERACTIVE
+  CHECKER
+}
+
+enum WorkerRegistrationStatus {
+  ACTIVE
+  DRAINING
+  OFFLINE
+  DISABLED
+}
+
+// Durable Backend authorization for one BuildAttempt generation.
+enum HostLaunchGrantStatus {
+  ISSUED
+  CONSUMED
+  CANCEL_REQUESTED
+  SETTLED
+  EXPIRED
+  DENIED
+  UNRESOLVED
+}
+
+// Only cancellation is currently part of the approved Host Agent command contract.
+enum HostAgentCommandType {
+  CANCEL_BUILD
+}
+
+// Delivery is at-least-once; delivery is separate from acknowledgement and settlement.
+enum HostAgentCommandStatus {
+  AVAILABLE
+  DELIVERED
+  ACKNOWLEDGED
+  SETTLEMENT_REPORTED
+  SETTLED
+}
+
+enum HostAgentCancellationReason {
+  USER_STOP
+  PARENT_DEADLINE
+  WORKER_ABORT
+  RECOVERY
+}
+
+enum HostAgentRegistrationStatus {
+  PROVISIONED
+  ACTIVE
+  REVOKED
+}
+
+enum HostAgentCertificateStatus {
+  PROVISIONED
+  ACTIVE
+  ROTATING
+  REVOKED
+}
+
+enum HostAgentIncarnationStatus {
+  REGISTERED
+  ACTIVE
+  SUPERSEDED
+  REVOKED
+}
+
+enum HostWorkspaceAuthorizationDecision {
+  AUTHORIZED
+  DENIED
+}
+
+enum ReservationStatus {
+  RESERVED
+  CLAIMED
+  RELEASED
+  REVOKED
+}
+
+enum InputDisposition {
+  RECEIVED
+  WRITTEN
+  PARTIALLY_WRITTEN
+  REJECTED
+  DELIVERY_UNKNOWN
+}
+
+enum InputCommandType {
+  STDIN_WRITE
+  STDIN_EOF
+}
+
+enum InteractiveTerminationReason {
+  NORMAL_EXIT
+  RUNTIME_ERROR
+  TIMEOUT
+  MEMORY_LIMIT_EXCEEDED
+  OUTPUT_LIMIT_EXCEEDED
+  USER_CANCELLED
+  PARENT_DEADLINE
+  WORKER_LOST
+  SYSTEM_FAILURE
+}
+
+enum ArtifactConsumerKind {
+  INTERACTIVE
+  CHECKER
+}
+
+enum TestcaseVisibility {
+  PUBLIC
+  HIDDEN
+}
+
+enum InboxDisposition {
+  APPLIED
+  REJECTED
+  STALE
+  QUARANTINED
+}
+
+enum ProjectionKind {
+  BUSINESS_EFFECT
+  TASK_VIEW
+}
+
+enum ProjectionStatus {
+  PENDING
+  APPLIED
+  RETRY_WAIT
+  FAILED
+}
+
+enum MetricCoverageState {
+  FULL
+  SINCE_CUTOFF
+  PARTIAL
+}
+
+enum MetricCutoverStatus {
+  CAPTURING
+  REBUILDING
+  RECONCILING
+  ACTIVE
+  PAUSED
+}
+
+enum RequestType {
+  PLAYGROUND
+  PROBLEM_TRIAL
+  PROBLEM_SUBMIT
+}
+
+enum RequestProtocol {
+  LEGACY
+  CANONICAL
+}
+
+enum ReservationScopeKind {
+  GLOBAL
+  USER
+  EXECUTION
+  POOL
+  PROFILE
+  WORKER
+}
+
 // ================= MODELS =================
 
 model User {
-  id                   String    @id @default(uuid()) @db.Uuid
+  id                   String        @id @default(uuid()) @db.Uuid
   name                 String
-  email                String    @unique
+  email                String        @unique
   pwd                  String
   resetPasswordToken   String?
   resetPasswordExpires DateTime?
-  role                 Role      @default(STUDENT)
-  createdAt            DateTime  @default(now())
+  role                 Role          @default(STUDENT)
+  createdAt            DateTime      @default(now())
   termsAcceptedAt      DateTime?
   termsVersion         String?
   deletedAt            DateTime?
-  tokenVersion         Int       @default(0)
+  tokenVersion         Int           @default(0)
   sessions             AuthSession[]
+
+  interactiveExecutions    InteractiveExecution[]
+  executionRequestReceipts ExecutionRequestReceipt[]
+  schedulerUserStates      SchedulerUserState[]
+  admissionWorkQuotas      AdmissionWorkQuota[]
+  capacityBudgets          CapacityBudget[]
+  roadmapProgressMetrics   RoadmapProgressMetric[]
+  executionReservations    ExecutionReservation[]
 
   submissions    Submission[]
   playgroundRuns PlaygroundRun[]
@@ -76,8 +367,8 @@ model User {
 }
 
 model Category {
-  id   String @id @default(uuid()) @db.Uuid
-  name String @unique
+  id        String    @id @default(uuid()) @db.Uuid
+  name      String    @unique
   deletedAt DateTime?
 
   problems ProblemCategory[]
@@ -86,17 +377,17 @@ model Category {
 }
 
 model Problem {
-  id          String      @id @default(uuid()) @db.Uuid
-  title       String
-  slug        String      @unique
-  description String      @db.Text
-  difficulty  Difficulty  @default(MEDIUM)
-  timeLimit   Int         @default(1000)
-  memoryLimit Int         @default(256)
-  isActive    Boolean     @default(true)
-  checkerType CheckerType @default(TOKENS)
-  deletedAt DateTime?
-  testcaseVersion Int @default(1)
+  id              String      @id @default(uuid()) @db.Uuid
+  title           String
+  slug            String      @unique
+  description     String      @db.Text
+  difficulty      Difficulty  @default(MEDIUM)
+  timeLimit       Int         @default(1000)
+  memoryLimit     Int         @default(256)
+  isActive        Boolean     @default(true)
+  checkerType     CheckerType @default(TOKENS)
+  deletedAt       DateTime?
+  testcaseVersion Int         @default(1)
 
   categories      ProblemCategory[]
   testcases       Testcase[]
@@ -105,6 +396,9 @@ model Problem {
   roadmapProblems RoadmapProblem[]
 
   roadmapProgress RoadmapProgress[]
+
+  interactiveExecutions  InteractiveExecution[]
+  roadmapProgressMetrics RoadmapProgressMetric[]
 
   @@map("problems")
 }
@@ -122,13 +416,13 @@ model ProblemCategory {
 }
 
 model Testcase {
-  id             String  @id @default(uuid()) @db.Uuid
-  problemId      String  @db.Uuid
-  inputData      String  @db.Text
-  expectedOutput String  @db.Text
-  isHidden       Boolean @default(true)
-  orderIndex     Int     @default(0)
-  version        Int     @default(1)
+  id             String    @id @default(uuid()) @db.Uuid
+  problemId      String    @db.Uuid
+  inputData      String    @db.Text
+  expectedOutput String    @db.Text
+  isHidden       Boolean   @default(true)
+  orderIndex     Int       @default(0)
+  version        Int       @default(1)
   deletedAt      DateTime?
 
   problem Problem            @relation(fields: [problemId], references: [id], onDelete: Cascade)
@@ -139,24 +433,21 @@ model Testcase {
 
 // Lưu lịch sử nộp bài chính thức.
 model Submission {
-  id             String           @id @default(uuid()) @db.Uuid
-  userId         String           @db.Uuid
-  problemId      String           @db.Uuid
-  language       String
-  sourceCode     String           @db.Text
-  status         SubmissionStatus @default(PENDING)
-  totalTestcases Int              @default(0)
-  totalTime      Int?
-  maxMemory      Int?
-  compileLog     String?          @db.Text
-  createdAt      DateTime         @default(now())
-  deadlineAt     DateTime?
-  testcaseVersion Int @default(1)
-  outboxJobs OutboxJob[]
-
-  @@index([status, deadlineAt])
-  @@index([userId, status, problemId])
-  @@index([createdAt])
+  id              String           @id @default(uuid()) @db.Uuid
+  userId          String           @db.Uuid
+  problemId       String           @db.Uuid
+  executionId     String?          @unique @db.Uuid
+  language        String
+  sourceCode      String           @db.Text
+  status          SubmissionStatus @default(PENDING)
+  totalTestcases  Int              @default(0)
+  totalTime       Int?
+  maxMemory       Int?
+  compileLog      String?          @db.Text
+  createdAt       DateTime         @default(now())
+  deadlineAt      DateTime?
+  testcaseVersion Int              @default(1)
+  outboxJobs      OutboxJob[]
 
   user    User    @relation(fields: [userId], references: [id], onDelete: Restrict)
   problem Problem @relation(fields: [problemId], references: [id], onDelete: Restrict)
@@ -166,6 +457,15 @@ model Submission {
 
   completedRoadmaps RoadmapProgress[]
 
+  execution            InteractiveExecution?        @relation(fields: [executionId], references: [id], onDelete: Restrict)
+  officialEvaluation   OfficialEvaluation?
+  projectionMarkers    SubmissionProjectionMarker[]
+  taskViewLinks        SubmissionTaskViewLink[]
+  derivedMetricEffects DerivedMetricEffect[]
+
+  @@index([status, deadlineAt])
+  @@index([userId, status, problemId])
+  @@index([createdAt])
   @@map("submissions")
 }
 
@@ -207,7 +507,7 @@ model SubmissionResult {
 
   status TestcaseStatus @default(PENDING)
 
-  executionTime Int @default(0)
+  executionTime Int  @default(0)
   memoryUsed    Int?
   cpuTime       Int?
   compileTime   Int?
@@ -217,8 +517,9 @@ model SubmissionResult {
 
   errorLog String? @db.Text
 
-  submission Submission @relation(fields: [submissionId], references: [id], onDelete: Restrict)
-  testcase   Testcase   @relation(fields: [testcaseId], references: [id], onDelete: Restrict)
+  submission   Submission              @relation(fields: [submissionId], references: [id], onDelete: Restrict)
+  testcase     Testcase                @relation(fields: [testcaseId], references: [id], onDelete: Restrict)
+  taskViewLink SubmissionTaskViewLink?
 
   @@map("submission_results")
 }
@@ -235,17 +536,19 @@ model AILog {
 }
 
 model Roadmap {
-  id          String   @id @default(uuid()) @db.Uuid
+  id          String    @id @default(uuid()) @db.Uuid
   title       String
-  description String?  @db.Text
-  isActive    Boolean  @default(true)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  description String?   @db.Text
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
   deletedAt   DateTime?
 
   problems RoadmapProblem[]
 
-  progress RoadmapProgress[]
+  progress        RoadmapProgress[]
+  progressMetrics RoadmapProgressMetric[]
+  executionScopes ExecutionProgressScope[]
 
   @@map("roadmaps")
 }
@@ -293,31 +596,1059 @@ model RoadmapProgress {
 }
 
 model AuthSession {
-  id String @id @default(uuid()) @db.Uuid
-  userId String @db.Uuid
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @db.Uuid
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   tokenVersion Int
-  expiresAt DateTime
-  revokedAt DateTime?
-  createdAt DateTime @default(now())
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  createdAt    DateTime  @default(now())
+
   @@index([userId, expiresAt])
   @@map("auth_sessions")
 }
 
 model OutboxJob {
-  id String @id @default(uuid()) @db.Uuid
-  submissionId String @db.Uuid
-  submission Submission @relation(fields: [submissionId], references: [id], onDelete: Restrict)
-  payload Json
-  attempts Int @default(0)
-  availableAt DateTime @default(now())
-  leaseUntil DateTime?
-  leaseToken String? @db.Uuid
-  sentAt DateTime?
-  cancelledAt DateTime?
-  lastError String?
-  createdAt DateTime @default(now())
+  id           String     @id @default(uuid()) @db.Uuid
+  submissionId String     @db.Uuid
+  submission   Submission @relation(fields: [submissionId], references: [id], onDelete: Restrict)
+  payload      Json
+  attempts     Int        @default(0)
+  availableAt  DateTime   @default(now())
+  leaseUntil   DateTime?
+  leaseToken   String?    @db.Uuid
+  sentAt       DateTime?
+  cancelledAt  DateTime?
+  lastError    String?
+  createdAt    DateTime   @default(now())
+
   @@index([sentAt, cancelledAt, availableAt])
   @@index([submissionId])
   @@map("outbox_jobs")
+}
+
+model InteractiveExecution {
+  id                     String                      @id @default(uuid()) @db.Uuid
+  userId                 String                      @db.Uuid
+  problemId              String?                     @db.Uuid
+  type                   ExecutionType
+  status                 ParentStatus                @default(CREATED)
+  sourceCode             String                      @db.Text
+  sourceDigest           Bytes
+  language               String
+  limits                 Json
+  targetProfile          String
+  policyVersion          String
+  idempotencyScope       String
+  idempotencyKey         String
+  requestDigest          Bytes
+  interactiveRequired    Boolean                     @default(false)
+  checkerRequired        Boolean                     @default(false)
+  snapshotRevision       Int                         @default(0)
+  snapshotCount          Int                         @default(0)
+  snapshotSealedAt       DateTime?                   @db.Timestamptz(3)
+  interactiveDisposition String?
+  checkerDisposition     String?
+  gateClosedAt           DateTime?                   @db.Timestamptz(3)
+  closeCause             String?
+  cancellationId         String?
+  cancelGeneration       BigInt                      @default(0)
+  version                BigInt                      @default(0)
+  createdAt              DateTime                    @default(now()) @db.Timestamptz(3)
+  startedAt              DateTime?                   @db.Timestamptz(3)
+  completedAt            DateTime?                   @db.Timestamptz(3)
+  deadlineAt             DateTime                    @db.Timestamptz(3)
+  user                   User                        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  problem                Problem?                    @relation(fields: [problemId], references: [id], onDelete: Restrict)
+  submission             Submission?
+  buildJob               BuildJob?
+  artifactVersions       ExecutionArtifact[]
+  artifactUses           ExecutionArtifactUse[]
+  testcaseSnapshots      ExecutionTestcaseSnapshot[]
+  interactiveSession     InteractiveSession?
+  checkerExecution       CheckerExecution?
+  officialEvaluation     OfficialEvaluation?
+  finalResult            ExecutionFinalResult?
+  settlementEvidence     RuntimeSettlementEvidence[]
+  reservations           ExecutionReservation[]
+  outboxEvents           ExecutionOutbox[]
+  progressScopes         ExecutionProgressScope[]
+  admissionWorkQuota     AdmissionWorkQuota?
+  hostLaunchGrants       HostLaunchGrant[]
+  hostAgentCommands      HostAgentCommand[]
+  hostWorkspaceAuthorizations HostWorkspaceAuthorization[]
+
+  @@unique([userId, idempotencyScope, idempotencyKey])
+  @@index([userId, type, createdAt(sort: Desc), id])
+  @@index([userId, createdAt(sort: Desc), id])
+  @@index([status, deadlineAt])
+  @@map("interactive_executions")
+}
+
+model ExecutionTestcaseSnapshot {
+  id               String                   @id @default(uuid()) @db.Uuid
+  executionId      String                   @db.Uuid
+  ordinal          Int
+  sourceTestcaseId String?                  @db.Uuid
+  sourceVersion    Int?
+  visibility       TestcaseVisibility
+  inputData        String                   @db.Text
+  expectedOutput   String                   @db.Text
+  checkerConfig    Json
+  digest           Bytes
+  capturedAt       DateTime                 @default(now()) @db.Timestamptz(3)
+  execution        InteractiveExecution     @relation(fields: [executionId], references: [id], onDelete: Restrict)
+  checkerTasks     CheckerTask[]
+  taskViewLinks    SubmissionTaskViewLink[]
+
+  @@unique([executionId, ordinal])
+  @@unique([executionId, sourceTestcaseId])
+  @@index([executionId, visibility, ordinal])
+  @@map("execution_testcase_snapshots")
+}
+
+model BuildJob {
+  id                 String               @id @default(uuid()) @db.Uuid
+  executionId        String               @unique @db.Uuid
+  status             BuildJobStatus       @default(PENDING)
+  failureKind        BuildFailureKind?
+  failureCode        String?
+  profile            String
+  currentAttemptId   String?              @db.Uuid
+  currentGeneration  BigInt               @default(0)
+  selectedArtifactId String?              @unique @db.Uuid
+  retryBudget        Int                  @default(0)
+  retryPolicy        Json
+  nextEligibleAt     DateTime?            @db.Timestamptz(3)
+  deadlineAt         DateTime             @db.Timestamptz(3)
+  version            BigInt               @default(0)
+  createdAt          DateTime             @default(now()) @db.Timestamptz(3)
+  startedAt          DateTime?            @db.Timestamptz(3)
+  completedAt        DateTime?            @db.Timestamptz(3)
+  execution          InteractiveExecution @relation(fields: [executionId], references: [id], onDelete: Restrict)
+  selectedArtifact   ExecutionArtifact?   @relation("BuildSelectedArtifact", fields: [selectedArtifactId], references: [id], onDelete: Restrict)
+  attempts           BuildAttempt[]
+  hostLaunchGrants   HostLaunchGrant[]
+  hostAgentCommands  HostAgentCommand[]
+  hostWorkspaceAuthorizations HostWorkspaceAuthorization[]
+
+  @@index([status, nextEligibleAt, createdAt])
+  @@map("build_jobs")
+}
+
+model BuildAttempt {
+  id                    String                      @id @default(uuid()) @db.Uuid
+  buildJobId            String                      @db.Uuid
+  generation            BigInt
+  outcome               String?
+  workerId              String?
+  workerBootId          String?
+  runtimeIdentity       String?
+  claimRequestId        String?
+  claimDigest           Bytes?
+  claimIdempotencyDigest Bytes?
+  leaseId               String?
+  leaseTokenDigest      Bytes?
+  leaseTokenKeyVersion  String?
+  renewalSequence       BigInt                      @default(0)
+  renewalDigest         Bytes?
+  leaseUntil            DateTime?                   @db.Timestamptz(3)
+  launchGrantedAt       DateTime?                   @db.Timestamptz(3)
+  fencedAt              DateTime?                   @db.Timestamptz(3)
+  terminationVerifiedAt DateTime?                   @db.Timestamptz(3)
+  settlementStatus      RuntimeSettlementStatus     @default(PENDING)
+  outcomeEventId        String?
+  outcomeDigest         Bytes?
+  currentReservationId  String?                     @db.Uuid
+  version               BigInt                      @default(0)
+  createdAt             DateTime                    @default(now()) @db.Timestamptz(3)
+  startedAt             DateTime?                   @db.Timestamptz(3)
+  completedAt           DateTime?                   @db.Timestamptz(3)
+  buildJob              BuildJob                    @relation(fields: [buildJobId], references: [id], onDelete: Restrict)
+  artifact              ExecutionArtifact?
+  settlementEvidence    RuntimeSettlementEvidence[]
+  reservations          ExecutionReservation[]
+  hostLaunchGrants      HostLaunchGrant[]
+  hostAgentCommands     HostAgentCommand[]
+  hostWorkspaceAuthorizations HostWorkspaceAuthorization[]
+
+  @@unique([buildJobId, generation])
+  @@index([leaseUntil])
+  @@index([settlementStatus, createdAt])
+  @@map("build_attempts")
+}
+
+model ExecutionArtifact {
+  id                  String                 @id @default(uuid()) @db.Uuid
+  executionId         String                 @db.Uuid
+  buildAttemptId      String                 @unique @db.Uuid
+  version             Int
+  objectKey           String                 @unique
+  manifestKey         String                 @unique
+  sizeBytes           BigInt?
+  checksumSha256      Bytes?
+  language            String
+  platform            String
+  abiProfile          String
+  toolchainDigest     String
+  runtimeDigest       String
+  lifecycle           ArtifactLifecycle      @default(BUILDING)
+  readyAt             DateTime?              @db.Timestamptz(3)
+  expiresAt           DateTime?              @db.Timestamptz(3)
+  deletedAt           DateTime?              @db.Timestamptz(3)
+  quarantineCause     String?
+  versionGuard        BigInt                 @default(0)
+  createdAt           DateTime               @default(now()) @db.Timestamptz(3)
+  execution           InteractiveExecution   @relation(fields: [executionId], references: [id], onDelete: Restrict)
+  buildAttempt        BuildAttempt           @relation(fields: [buildAttemptId], references: [id], onDelete: Restrict)
+  selectedByJob       BuildJob?              @relation("BuildSelectedArtifact")
+  uses                ExecutionArtifactUse[]
+  interactiveSessions InteractiveSession[]
+  checkerExecutions   CheckerExecution[]
+
+  @@unique([executionId, version])
+  @@index([lifecycle, expiresAt])
+  @@map("execution_artifacts")
+}
+
+model ExecutionArtifactUse {
+  id                   String               @id @default(uuid()) @db.Uuid
+  artifactId           String               @db.Uuid
+  executionId          String               @db.Uuid
+  consumerKind         ArtifactConsumerKind
+  consumerId           String               @db.Uuid
+  interactiveAttemptId String?              @db.Uuid
+  checkerTaskAttemptId String?              @db.Uuid
+  acquiredAt           DateTime             @default(now()) @db.Timestamptz(3)
+  releasedAt           DateTime?            @db.Timestamptz(3)
+  evidenceRef          String?
+  artifact             ExecutionArtifact    @relation(fields: [artifactId], references: [id], onDelete: Restrict)
+  execution            InteractiveExecution @relation(fields: [executionId], references: [id], onDelete: Restrict)
+  interactiveAttempt   InteractiveAttempt?  @relation(fields: [interactiveAttemptId], references: [id], onDelete: Restrict)
+  checkerTaskAttempt   CheckerTaskAttempt?  @relation(fields: [checkerTaskAttemptId], references: [id], onDelete: Restrict)
+
+  @@unique([artifactId, consumerKind, consumerId])
+  @@index([artifactId, releasedAt])
+  @@map("execution_artifact_uses")
+}
+
+model OfficialEvaluation {
+  id                    String                       @id @default(uuid()) @db.Uuid
+  submissionId          String                       @unique @db.Uuid
+  executionId           String                       @unique @db.Uuid
+  state                 OfficialEvaluationState
+  verdict               OfficialVerdict?
+  incompleteCause       IncompleteCause?
+  policyVersion         String
+  sourceBuildGeneration BigInt?
+  sourceCheckerRevision BigInt?
+  requiredCount         Int                          @default(0)
+  adjudicatedCount      Int                          @default(0)
+  acceptedCount         Int                          @default(0)
+  metrics               Json
+  metricsAvailable      Boolean                      @default(false)
+  committedAt           DateTime                     @default(now()) @db.Timestamptz(3)
+  digest                Bytes
+  submission            Submission                   @relation(fields: [submissionId], references: [id], onDelete: Restrict)
+  execution             InteractiveExecution         @relation(fields: [executionId], references: [id], onDelete: Restrict)
+  finalResult           ExecutionFinalResult?
+  projectionMarkers     SubmissionProjectionMarker[]
+  metricEffects         DerivedMetricEffect[]
+
+  @@index([state, verdict, committedAt])
+  @@map("official_evaluations")
+}
+
+model ExecutionFinalResult {
+  id                   String                    @id @default(uuid()) @db.Uuid
+  executionId          String                    @unique @db.Uuid
+  officialEvaluationId String?                   @unique @db.Uuid
+  parentStatus         ParentStatus
+  buildStatus          BuildJobStatus?
+  buildFailureKind     BuildFailureKind?
+  interactiveStatus    InteractiveSessionStatus?
+  checkerStatus        CheckerExecutionStatus?
+  checkerVerdict       OfficialVerdict?
+  officialState        OfficialEvaluationState?
+  officialVerdict      OfficialVerdict?
+  submissionStatus     SubmissionStatus?
+  runtimeSettlement    RuntimeSettlementStatus
+  formatVersion        Int
+  interactiveSummary   Json
+  checkerSummary       Json
+  safeMetrics          Json
+  safeOutputRef        String?
+  runtimeSettlementAt  DateTime?                 @db.Timestamptz(3)
+  committedAt          DateTime                  @default(now()) @db.Timestamptz(3)
+  execution            InteractiveExecution      @relation(fields: [executionId], references: [id], onDelete: Restrict)
+  officialEvaluation   OfficialEvaluation?       @relation(fields: [officialEvaluationId], references: [id], onDelete: Restrict)
+
+  @@map("execution_final_results")
+}
+
+model InteractiveSession {
+  id                       String                        @id @default(uuid()) @db.Uuid
+  executionId              String                        @unique @db.Uuid
+  artifactId               String                        @db.Uuid
+  status                   InteractiveSessionStatus      @default(PENDING)
+  currentAttemptId         String?                       @db.Uuid
+  currentGeneration        BigInt                        @default(0)
+  terminationReason        InteractiveTerminationReason?
+  exitCode                 Int?
+  technicalErrorRef        String?
+  runtimeMetrics           Json?
+  inputNextSequence        BigInt                        @default(1)
+  inputBytesAdmitted       BigInt                        @default(0)
+  inputByteLimit           BigInt
+  stdinEofSequence         BigInt?
+  inputFrozenAt            DateTime?                     @db.Timestamptz(3)
+  outputGapDetected        Boolean                       @default(false)
+  outputFinalSequence      BigInt?
+  currentControlGeneration BigInt                        @default(0)
+  createdAt                DateTime                      @default(now()) @db.Timestamptz(3)
+  startedAt                DateTime?                     @db.Timestamptz(3)
+  completedAt              DateTime?                     @db.Timestamptz(3)
+  execution                InteractiveExecution          @relation(fields: [executionId], references: [id], onDelete: Restrict)
+  artifact                 ExecutionArtifact             @relation(fields: [artifactId], references: [id], onDelete: Restrict)
+  attempt                  InteractiveAttempt?
+  controlLeases            InteractiveControlLease[]
+  inputCommands            InteractiveInputCommand[]
+
+  @@index([status, createdAt])
+  @@map("interactive_sessions")
+}
+
+model InteractiveAttempt {
+  id                    String                      @id @default(uuid()) @db.Uuid
+  sessionId             String                      @unique @db.Uuid
+  generation            BigInt
+  workerId              String?
+  workerBootId          String?
+  runtimeIdentity       String?
+  claimRequestId        String?
+  claimDigest           Bytes?
+  leaseId               String?
+  leaseTokenDigest      Bytes?
+  renewalSequence       BigInt                      @default(0)
+  leaseUntil            DateTime?                   @db.Timestamptz(3)
+  launchGrantedAt       DateTime?                   @db.Timestamptz(3)
+  fencedAt              DateTime?                   @db.Timestamptz(3)
+  processStartedAt      DateTime?                   @db.Timestamptz(3)
+  processEndedAt        DateTime?                   @db.Timestamptz(3)
+  terminationVerifiedAt DateTime?                   @db.Timestamptz(3)
+  settlementStatus      RuntimeSettlementStatus     @default(PENDING)
+  terminalPayload       Json?
+  finalOutputSequence   BigInt?
+  outputLossReason      String?
+  outputEpoch           String
+  outcomeEventId        String?
+  outcomeDigest         Bytes?
+  version               BigInt                      @default(0)
+  createdAt             DateTime                    @default(now()) @db.Timestamptz(3)
+  session               InteractiveSession          @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  settlementEvidence    RuntimeSettlementEvidence[]
+  reservations          ExecutionReservation[]
+  artifactUses          ExecutionArtifactUse[]
+
+  @@index([leaseUntil])
+  @@index([settlementStatus, createdAt])
+  @@map("interactive_attempts")
+}
+
+model InteractiveControlLease {
+  id                String             @id @default(uuid()) @db.Uuid
+  sessionId         String             @db.Uuid
+  controllerId      String
+  controlGeneration BigInt
+  expiresAt         DateTime           @db.Timestamptz(3)
+  revokedAt         DateTime?          @db.Timestamptz(3)
+  lastRenewalId     String?
+  lastCommandId     String?
+  createdAt         DateTime           @default(now()) @db.Timestamptz(3)
+  session           InteractiveSession @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+
+  @@unique([sessionId, controlGeneration])
+  @@index([sessionId, expiresAt])
+  @@map("interactive_control_leases")
+}
+
+model InteractiveInputCommand {
+  id                     String             @id @default(uuid()) @db.Uuid
+  sessionId              String             @db.Uuid
+  commandId              String
+  inputSequence          BigInt
+  controlGeneration      BigInt
+  parentCancelGeneration BigInt
+  type                   InputCommandType
+  digest                 Bytes
+  byteLength             BigInt
+  disposition            InputDisposition   @default(RECEIVED)
+  bytesWritten           BigInt?
+  acknowledgement        Json?
+  createdAt              DateTime           @default(now()) @db.Timestamptz(3)
+  retentionUntil         DateTime?          @db.Timestamptz(3)
+  session                InteractiveSession @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+
+  @@unique([sessionId, commandId])
+  @@unique([sessionId, inputSequence])
+  @@index([sessionId, createdAt])
+  @@map("interactive_input_commands")
+}
+
+model CheckerExecution {
+  id                String                 @id @default(uuid()) @db.Uuid
+  executionId       String                 @unique @db.Uuid
+  artifactId        String                 @db.Uuid
+  status            CheckerExecutionStatus @default(PENDING)
+  snapshotRevision  Int
+  profile           String
+  policyVersion     String
+  requiredCount     Int
+  shardCount        Int
+  aggregateRevision BigInt                 @default(0)
+  progressSummary   Json?
+  verdict           OfficialVerdict?
+  resultCode        String?
+  committedAt       DateTime?              @db.Timestamptz(3)
+  closureCause      String?
+  createdAt         DateTime               @default(now()) @db.Timestamptz(3)
+  startedAt         DateTime?              @db.Timestamptz(3)
+  completedAt       DateTime?              @db.Timestamptz(3)
+  execution         InteractiveExecution   @relation(fields: [executionId], references: [id], onDelete: Restrict)
+  artifact          ExecutionArtifact      @relation(fields: [artifactId], references: [id], onDelete: Restrict)
+  tasks             CheckerTask[]
+  counterShards     CheckerCounterShard[]
+
+  @@index([status, createdAt])
+  @@map("checker_executions")
+}
+
+model CheckerTask {
+  id                 String                    @id @default(uuid()) @db.Uuid
+  checkerExecutionId String                    @db.Uuid
+  snapshotId         String                    @db.Uuid
+  profile            String
+  ordinal            Int
+  shardId            Int
+  status             CheckerTaskStatus         @default(PENDING)
+  verdict            OfficialVerdict?
+  failureCode        String?
+  currentAttemptId   String?                   @db.Uuid
+  currentGeneration  BigInt                    @default(0)
+  nextEligibleAt     DateTime?                 @db.Timestamptz(3)
+  retryBudget        Int                       @default(0)
+  retryPolicy        Json
+  terminalEventId    String?
+  terminalDigest     Bytes?
+  counterAppliedAt   DateTime?                 @db.Timestamptz(3)
+  runtimeMetrics     Json?
+  workShare          BigInt                    @default(0)
+  workReleasedAt     DateTime?                 @db.Timestamptz(3)
+  version            BigInt                    @default(0)
+  createdAt          DateTime                  @default(now()) @db.Timestamptz(3)
+  completedAt        DateTime?                 @db.Timestamptz(3)
+  checkerExecution   CheckerExecution          @relation(fields: [checkerExecutionId], references: [id], onDelete: Restrict)
+  snapshot           ExecutionTestcaseSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Restrict)
+  attempts           CheckerTaskAttempt[]
+
+  @@unique([checkerExecutionId, snapshotId])
+  @@index([profile, status, nextEligibleAt, checkerExecutionId, ordinal])
+  @@map("checker_tasks")
+}
+
+model CheckerTaskAttempt {
+  id                    String                      @id @default(uuid()) @db.Uuid
+  taskId                String                      @db.Uuid
+  generation            BigInt
+  outcome               String?
+  workerId              String?
+  workerBootId          String?
+  runtimeIdentity       String?
+  claimRequestId        String?
+  claimDigest           Bytes?
+  leaseId               String?
+  leaseTokenDigest      Bytes?
+  renewalSequence       BigInt                      @default(0)
+  leaseUntil            DateTime?                   @db.Timestamptz(3)
+  launchGrantedAt       DateTime?                   @db.Timestamptz(3)
+  fencedAt              DateTime?                   @db.Timestamptz(3)
+  terminationVerifiedAt DateTime?                   @db.Timestamptz(3)
+  settlementStatus      RuntimeSettlementStatus     @default(PENDING)
+  resultProofVerifier   Bytes?
+  journalEventId        String?
+  journalDigest         Bytes?
+  nextReconcileAt       DateTime?                   @db.Timestamptz(3)
+  currentReservationId  String?                     @db.Uuid
+  version               BigInt                      @default(0)
+  createdAt             DateTime                    @default(now()) @db.Timestamptz(3)
+  startedAt             DateTime?                   @db.Timestamptz(3)
+  completedAt           DateTime?                   @db.Timestamptz(3)
+  task                  CheckerTask                 @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  settlementEvidence    RuntimeSettlementEvidence[]
+  reservations          ExecutionReservation[]
+  artifactUses          ExecutionArtifactUse[]
+
+  @@unique([taskId, generation])
+  @@index([leaseUntil])
+  @@index([settlementStatus, nextReconcileAt])
+  @@map("checker_task_attempts")
+}
+
+model CheckerCounterShard {
+  id                 String           @id @default(uuid()) @db.Uuid
+  checkerExecutionId String           @db.Uuid
+  shardId            Int
+  requiredCount      Int
+  terminalCount      Int              @default(0)
+  acceptedCount      Int              @default(0)
+  wrongAnswerCount   Int              @default(0)
+  runtimeErrorCount  Int              @default(0)
+  timeLimitCount     Int              @default(0)
+  memoryLimitCount   Int              @default(0)
+  outputLimitCount   Int              @default(0)
+  systemErrorCount   Int              @default(0)
+  cancelledCount     Int              @default(0)
+  peakMemoryMaxBytes BigInt           @default(0)
+  validWallTimeSumMs BigInt           @default(0)
+  validWallTimeMaxMs BigInt           @default(0)
+  revision           BigInt           @default(0)
+  checkerExecution   CheckerExecution @relation(fields: [checkerExecutionId], references: [id], onDelete: Restrict)
+
+  @@unique([checkerExecutionId, shardId])
+  @@map("checker_counter_shards")
+}
+
+model WorkerRegistration {
+  workerId            String                   @id
+  stableHostIdentity  String
+  pool                WorkerPool
+  profile             String
+  certificateIdentity String
+  certificateKeyRef   String
+  bootId              String?
+  certificateFingerprint String?                @unique
+  ownerBackendId      String?
+  connectionEpoch     BigInt                   @default(0)
+  ownerLeaseUntil     DateTime?                @db.Timestamptz(3)
+  reconciliationReady Boolean                  @default(false)
+  heartbeatSequence   BigInt                   @default(0)
+  lastHeartbeatAt     DateTime?                @db.Timestamptz(3)
+  renewalSequence     BigInt                   @default(0)
+  capabilities        Json
+  resourceCapacity    Json
+  observedCapacity    Json?
+  observedHealthy     Boolean?
+  status              WorkerRegistrationStatus @default(OFFLINE)
+  draining            Boolean                  @default(false)
+  createdAt           DateTime                 @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime                 @updatedAt @db.Timestamptz(3)
+  reservations        ExecutionReservation[]
+  hostLaunchGrants    HostLaunchGrant[]       @relation("HostLaunchGrantHost")
+  hostAgentCommands   HostAgentCommand[]      @relation("HostAgentCommandHost")
+  workspaceAuthorizations HostWorkspaceAuthorization[]
+
+  @@index([pool, profile, status, ownerLeaseUntil])
+  @@unique([stableHostIdentity])
+  @@unique([certificateIdentity])
+  @@map("worker_registrations")
+}
+
+// Host Agent identity is deliberately separate from WorkerRegistration. The
+// latter continues to represent unprivileged Worker mTLS identity and leases.
+model HostAgentRegistration {
+  stableHostIdentity  String                       @id
+  status              HostAgentRegistrationStatus  @default(PROVISIONED)
+  activeAgentInstanceId String?                    @db.Uuid
+  fencingEpoch        BigInt                       @default(0)
+  resourcePolicyId    String
+  resourcePolicyDigest Bytes
+  heartbeatSequence  BigInt                       @default(0)
+  lastHeartbeatAt     DateTime?                    @db.Timestamptz(3)
+  leaseUntil          DateTime?                    @db.Timestamptz(3)
+  reconciliationReady Boolean                     @default(false)
+  createdAt           DateTime                     @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime                     @updatedAt @db.Timestamptz(3)
+  certificates        HostAgentCertificate[]
+  incarnations        HostAgentIncarnation[]
+  activeIncarnation   HostAgentIncarnation?        @relation("HostAgentActiveIncarnation", fields: [stableHostIdentity, activeAgentInstanceId], references: [hostId, agentInstanceId], onDelete: Restrict, map: "host_agent_registrations_active_instance_fkey")
+  workspaceAuthorizations HostWorkspaceAuthorization[]
+
+  @@unique([stableHostIdentity, activeAgentInstanceId], map: "host_agent_registrations_active_instance_key")
+  @@index([status, leaseUntil], map: "host_agent_registrations_status_lease_idx")
+  @@map("host_agent_registrations")
+}
+
+model HostAgentCertificate {
+  id                  String                     @id @default(uuid()) @db.Uuid
+  hostId              String
+  certificateIdentity String
+  fingerprint         String                     @unique
+  status              HostAgentCertificateStatus @default(PROVISIONED)
+  notBefore           DateTime                   @db.Timestamptz(3)
+  notAfter            DateTime                   @db.Timestamptz(3)
+  overlapUntil        DateTime?                  @db.Timestamptz(3)
+  provisionedAt       DateTime                   @default(now()) @db.Timestamptz(3)
+  revokedAt           DateTime?                  @db.Timestamptz(3)
+  createdAt           DateTime                   @default(now()) @db.Timestamptz(3)
+  host                HostAgentRegistration      @relation(fields: [hostId], references: [stableHostIdentity], onDelete: Restrict, map: "host_agent_certificates_host_fkey")
+  workspaceAuthorizations HostWorkspaceAuthorization[]
+
+  @@index([hostId, status, notAfter], map: "host_agent_certificates_host_status_notAfter_idx")
+  @@map("host_agent_certificates")
+}
+
+model HostAgentIncarnation {
+  agentInstanceId     String                    @id @db.Uuid
+  hostId              String
+  hostBootId          String                    @db.Uuid
+  status              HostAgentIncarnationStatus @default(REGISTERED)
+  fencingEpoch        BigInt?
+  registrationRequestId String
+  registrationRequestDigest Bytes
+  activationRequestId String?
+  activationRequestDigest Bytes?
+  heartbeatSequence   BigInt                    @default(0)
+  lastHeartbeatAt     DateTime?                 @db.Timestamptz(3)
+  leaseUntil          DateTime?                 @db.Timestamptz(3)
+  activatedAt         DateTime?                 @db.Timestamptz(3)
+  supersededAt        DateTime?                 @db.Timestamptz(3)
+  createdAt           DateTime                  @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime                  @updatedAt @db.Timestamptz(3)
+  host                HostAgentRegistration     @relation(fields: [hostId], references: [stableHostIdentity], onDelete: Restrict, map: "host_agent_incarnations_host_fkey")
+  activeFor           HostAgentRegistration?    @relation("HostAgentActiveIncarnation")
+  workspaceAuthorizations HostWorkspaceAuthorization[]
+  launchGrants         HostLaunchGrant[]
+
+  @@unique([hostId, agentInstanceId], map: "host_agent_incarnations_host_instance_key")
+  @@unique([hostId, registrationRequestId], map: "host_agent_incarnations_host_registration_request_key")
+  @@unique([hostId, activationRequestId], map: "host_agent_incarnations_host_activation_request_key")
+  @@index([hostId, status, leaseUntil], map: "host_agent_incarnations_host_status_lease_idx")
+  @@map("host_agent_incarnations")
+}
+
+// Durable idempotency receipt and successful workspace binding. DENIED rows
+// preserve an authenticated business decision; only one AUTHORIZED row can
+// exist per attempt generation (enforced by an additive partial SQL index).
+model HostWorkspaceAuthorization {
+  id                  String                             @id @default(uuid()) @db.Uuid
+  hostId              String
+  certificateFingerprint String
+  agentInstanceId     String                             @db.Uuid
+  hostBootId          String                             @db.Uuid
+  fencingEpoch        BigInt
+  executionId         String                             @db.Uuid
+  buildJobId          String                             @db.Uuid
+  buildAttemptId      String                             @db.Uuid
+  generation          BigInt
+  workerId            String
+  workerBootId        String
+  workspaceId         String                             @db.Uuid
+  resourcePolicyId    String
+  policyDigest        Bytes
+  leaseId             String
+  leaseTokenDigest    Bytes
+  requestId           String
+  requestDigest       Bytes
+  decision            HostWorkspaceAuthorizationDecision
+  decisionCode        String?
+  authorizedAt        DateTime?                          @db.Timestamptz(3)
+  expiresAt           DateTime?                          @db.Timestamptz(3)
+  createdAt           DateTime                           @default(now()) @db.Timestamptz(3)
+  host                HostAgentRegistration              @relation(fields: [hostId], references: [stableHostIdentity], onDelete: Restrict, map: "host_workspace_authorizations_host_fkey")
+  certificate         HostAgentCertificate                @relation(fields: [certificateFingerprint], references: [fingerprint], onDelete: Restrict, map: "host_workspace_authorizations_certificate_fkey")
+  incarnation         HostAgentIncarnation                @relation(fields: [hostId, agentInstanceId], references: [hostId, agentInstanceId], onDelete: Restrict, map: "host_workspace_authorizations_incarnation_fkey")
+  execution           InteractiveExecution               @relation(fields: [executionId], references: [id], onDelete: Restrict, map: "host_workspace_authorizations_execution_fkey")
+  buildJob            BuildJob                            @relation(fields: [buildJobId], references: [id], onDelete: Restrict, map: "host_workspace_authorizations_job_fkey")
+  buildAttempt        BuildAttempt                        @relation(fields: [buildAttemptId], references: [id], onDelete: Restrict, map: "host_workspace_authorizations_attempt_fkey")
+  worker              WorkerRegistration                  @relation(fields: [workerId], references: [workerId], onDelete: Restrict, map: "host_workspace_authorizations_worker_fkey")
+  launchGrants        HostLaunchGrant[]
+
+  @@unique([hostId, requestId], map: "host_workspace_authorizations_host_request_key")
+  @@index([buildAttemptId, generation, decision], map: "host_workspace_authorizations_attempt_decision_idx")
+  @@index([hostId, createdAt], map: "host_workspace_authorizations_host_created_idx")
+  @@index([workspaceId], map: "host_workspace_authorizations_workspace_idx")
+  @@map("host_workspace_authorizations")
+}
+
+model HostLaunchGrant {
+  id                       String                 @id @default(uuid()) @db.Uuid
+  executionId              String                 @db.Uuid
+  buildJobId               String                 @db.Uuid
+  buildAttemptId           String                 @db.Uuid
+  generation               BigInt
+  permitFormatVersion      Int                    @default(1) @db.SmallInt
+  hostId                   String
+  agentInstanceId          String?                @db.Uuid
+  hostBootId               String?                @db.Uuid
+  fencingEpoch             BigInt?
+  workspaceAuthorizationId String?                @db.Uuid
+  workerId                 String
+  workerBootId             String
+  workspaceId              String                 @db.Uuid
+  leaseId                  String
+  leaseTokenDigest         Bytes
+  leaseTokenKeyVersion     String
+  policyDigest             Bytes
+  signingKeyId             String
+  permitPayload            Bytes
+  permitSignature          Bytes
+  permitDigest             Bytes
+  issuanceRequestId        String
+  issuanceRequestDigest    Bytes
+  consumeRequestId         String?
+  consumeRequestDigest     Bytes?
+  consumeReceiptId         String?                @unique(map: "host_launch_grants_consume_receipt_key") @db.Uuid
+  consumedAt               DateTime?              @db.Timestamptz(3)
+  status                   HostLaunchGrantStatus  @default(ISSUED)
+  issuedAt                 DateTime               @default(now()) @db.Timestamptz(3)
+  expiresAt                DateTime               @db.Timestamptz(3)
+  cancelRequestedAt        DateTime?              @db.Timestamptz(3)
+  settledAt                DateTime?              @db.Timestamptz(3)
+  stateVersion             BigInt                 @default(0)
+  settlementEvidenceId     String?                @unique
+  settlementEvidenceDigest Bytes?
+  settlementEvidenceReference String?
+  createdAt                DateTime               @default(now()) @db.Timestamptz(3)
+  updatedAt                DateTime               @updatedAt @db.Timestamptz(3)
+  execution                InteractiveExecution   @relation(fields: [executionId], references: [id], onDelete: Restrict)
+  buildJob                 BuildJob               @relation(fields: [buildJobId], references: [id], onDelete: Restrict)
+  buildAttempt             BuildAttempt           @relation(fields: [buildAttemptId], references: [id], onDelete: Restrict)
+  host                     WorkerRegistration     @relation("HostLaunchGrantHost", fields: [hostId], references: [stableHostIdentity], onDelete: Restrict)
+  hostAgentIncarnation     HostAgentIncarnation?   @relation(fields: [hostId, agentInstanceId], references: [hostId, agentInstanceId], onDelete: Restrict, map: "host_launch_grants_agent_incarnation_fkey")
+  workspaceAuthorization   HostWorkspaceAuthorization? @relation(fields: [workspaceAuthorizationId], references: [id], onDelete: Restrict, map: "host_launch_grants_workspace_authorization_fkey")
+  settlementEvidence       RuntimeSettlementEvidence? @relation(fields: [settlementEvidenceId], references: [evidenceId], onDelete: Restrict)
+  commands                 HostAgentCommand[]
+
+  @@unique([buildAttemptId, generation])
+  @@unique([hostId, issuanceRequestId])
+  @@unique([hostId, consumeRequestId])
+  @@index([hostId, status, expiresAt])
+  @@index([executionId, createdAt])
+  @@index([buildJobId, generation])
+  @@map("host_launch_grants")
+}
+
+model HostAgentCommand {
+  commandId                String                    @id @default(uuid()) @db.Uuid
+  hostId                   String
+  executionId              String                    @db.Uuid
+  buildJobId               String                    @db.Uuid
+  buildAttemptId           String                    @db.Uuid
+  generation               BigInt
+  grantId                  String                    @db.Uuid
+  commandCursor            BigInt                    @default(autoincrement())
+  commandType              HostAgentCommandType
+  cancellationId           String
+  cancellationReason       HostAgentCancellationReason
+  status                   HostAgentCommandStatus    @default(AVAILABLE)
+  deliveryCount            Int                       @default(0)
+  lastDeliveredAt          DateTime?                 @db.Timestamptz(3)
+  acknowledgedAt           DateTime?                 @db.Timestamptz(3)
+  settlementReportedAt     DateTime?                 @db.Timestamptz(3)
+  settledAt                DateTime?                 @db.Timestamptz(3)
+  evidenceDigest           Bytes?
+  evidenceReference        String?
+  stateVersion             BigInt                    @default(0)
+  createdAt                DateTime                  @default(now()) @db.Timestamptz(3)
+  updatedAt                DateTime                  @updatedAt @db.Timestamptz(3)
+  host                     WorkerRegistration        @relation("HostAgentCommandHost", fields: [hostId], references: [stableHostIdentity], onDelete: Restrict)
+  execution                InteractiveExecution      @relation(fields: [executionId], references: [id], onDelete: Restrict)
+  buildJob                 BuildJob                  @relation(fields: [buildJobId], references: [id], onDelete: Restrict)
+  buildAttempt             BuildAttempt              @relation(fields: [buildAttemptId], references: [id], onDelete: Restrict)
+  grant                    HostLaunchGrant           @relation(fields: [grantId], references: [id], onDelete: Restrict)
+
+  @@unique([hostId, commandCursor])
+  @@unique([hostId, cancellationId])
+  @@index([hostId, status, commandCursor])
+  @@index([executionId, createdAt])
+  @@index([buildAttemptId, generation])
+  @@index([grantId])
+  @@map("host_agent_commands")
+}
+
+model RuntimeSettlementEvidence {
+  id                      String                  @id @default(uuid()) @db.Uuid
+  evidenceId              String                  @unique
+  executionId             String                  @db.Uuid
+  generation              BigInt
+  runtimeIdentity         String?
+  buildAttemptId          String?                 @db.Uuid
+  interactiveAttemptId    String?                 @db.Uuid
+  checkerTaskAttemptId    String?                 @db.Uuid
+  noLaunchVerified        Boolean                 @default(false)
+  fencingVerified         Boolean                 @default(false)
+  terminationVerified     Boolean                 @default(false)
+  resourceCleanupVerified Boolean                 @default(false)
+  evidenceDigest          Bytes
+  evidenceRef             String?
+  observedAt              DateTime                @default(now()) @db.Timestamptz(3)
+  settlement              RuntimeSettlementStatus
+  execution               InteractiveExecution    @relation(fields: [executionId], references: [id], onDelete: Restrict)
+  buildAttempt            BuildAttempt?           @relation(fields: [buildAttemptId], references: [id], onDelete: Restrict)
+  interactiveAttempt      InteractiveAttempt?     @relation(fields: [interactiveAttemptId], references: [id], onDelete: Restrict)
+  checkerTaskAttempt      CheckerTaskAttempt?     @relation(fields: [checkerTaskAttemptId], references: [id], onDelete: Restrict)
+  hostLaunchGrant         HostLaunchGrant?
+
+  @@index([buildAttemptId, observedAt])
+  @@index([interactiveAttemptId, observedAt])
+  @@index([checkerTaskAttemptId, observedAt])
+  @@map("runtime_settlement_evidence")
+}
+
+model ExecutionReservation {
+  id                   String               @id @default(uuid()) @db.Uuid
+  executionId          String               @db.Uuid
+  userId               String               @db.Uuid
+  pool                 WorkerPool
+  profile              String
+  workerId             String?
+  buildAttemptId       String?              @db.Uuid
+  interactiveAttemptId String?              @db.Uuid
+  checkerTaskAttemptId String?              @db.Uuid
+  generation           BigInt
+  resourceVector       Json
+  status               ReservationStatus    @default(RESERVED)
+  dispatchExpiresAt    DateTime?            @db.Timestamptz(3)
+  claimedAt            DateTime?            @db.Timestamptz(3)
+  releasedAt           DateTime?            @db.Timestamptz(3)
+  evidenceRef          String?
+  drrCost              BigInt               @default(0)
+  drrRefundedAt        DateTime?            @db.Timestamptz(3)
+  createdAt            DateTime             @default(now()) @db.Timestamptz(3)
+  execution            InteractiveExecution @relation(fields: [executionId], references: [id], onDelete: Restrict)
+  user                 User                 @relation(fields: [userId], references: [id], onDelete: Restrict)
+  worker               WorkerRegistration?  @relation(fields: [workerId], references: [workerId], onDelete: Restrict)
+  buildAttempt         BuildAttempt?        @relation(fields: [buildAttemptId], references: [id], onDelete: Restrict)
+  interactiveAttempt   InteractiveAttempt?  @relation(fields: [interactiveAttemptId], references: [id], onDelete: Restrict)
+  checkerTaskAttempt   CheckerTaskAttempt?  @relation(fields: [checkerTaskAttemptId], references: [id], onDelete: Restrict)
+
+  @@index([profile, status, dispatchExpiresAt])
+  @@index([executionId, status])
+  @@map("execution_reservations")
+}
+
+model ExecutionOutbox {
+  id             String               @id @default(uuid()) @db.Uuid
+  eventId        String               @unique
+  eventType      String
+  eventVersion   Int
+  executionId    String               @db.Uuid
+  aggregateId    String
+  payload        Json
+  availableAt    DateTime             @default(now()) @db.Timestamptz(3)
+  leaseUntil     DateTime?            @db.Timestamptz(3)
+  leaseToken     String?              @db.Uuid
+  attempts       Int                  @default(0)
+  deliveredAt    DateTime?            @db.Timestamptz(3)
+  acknowledgedAt DateTime?            @db.Timestamptz(3)
+  cancelledAt    DateTime?            @db.Timestamptz(3)
+  lastError      String?
+  createdAt      DateTime             @default(now()) @db.Timestamptz(3)
+  execution      InteractiveExecution @relation(fields: [executionId], references: [id], onDelete: Restrict)
+
+  @@map("execution_outbox")
+}
+
+model ExecutionInbox {
+  id               String                   @id @default(uuid()) @db.Uuid
+  consumer         String
+  eventId          String
+  digest           Bytes
+  disposition      InboxDisposition
+  aggregateId      String
+  aggregateVersion BigInt?
+  committedAt      DateTime                 @default(now()) @db.Timestamptz(3)
+  conflicts        ExecutionInboxConflict[]
+
+  @@unique([consumer, eventId])
+  @@index([aggregateId, committedAt])
+  @@map("execution_inbox")
+}
+
+model ExecutionInboxConflict {
+  id                String         @id @default(uuid()) @db.Uuid
+  consumer          String
+  eventId           String
+  originalDigest    Bytes
+  conflictingDigest Bytes
+  aggregateId       String
+  observedAt        DateTime       @default(now()) @db.Timestamptz(3)
+  inbox             ExecutionInbox @relation(fields: [consumer, eventId], references: [consumer, eventId], onDelete: Restrict)
+
+  @@unique([consumer, eventId, conflictingDigest])
+  @@map("execution_inbox_conflicts")
+}
+
+model SubmissionProjectionMarker {
+  id                   String             @id @default(uuid()) @db.Uuid
+  submissionId         String             @db.Uuid
+  officialEvaluationId String             @db.Uuid
+  projectionKind       ProjectionKind
+  status               ProjectionStatus   @default(PENDING)
+  formatVersion        Int
+  appliedAt            DateTime?          @db.Timestamptz(3)
+  nextAttemptAt        DateTime?          @db.Timestamptz(3)
+  attempts             Int                @default(0)
+  lastError            String?
+  taskViewCursor       String?
+  createdAt            DateTime           @default(now()) @db.Timestamptz(3)
+  submission           Submission         @relation(fields: [submissionId], references: [id], onDelete: Restrict)
+  officialEvaluation   OfficialEvaluation @relation(fields: [officialEvaluationId], references: [id], onDelete: Restrict)
+
+  @@unique([submissionId, officialEvaluationId, projectionKind])
+  @@index([status, nextAttemptAt])
+  @@map("submission_projection_markers")
+}
+
+model RoadmapProgressMetric {
+  id                           String              @id @default(uuid()) @db.Uuid
+  userId                       String              @db.Uuid
+  roadmapId                    String              @db.Uuid
+  problemId                    String              @db.Uuid
+  metricVersion                String
+  adjudicatedAttemptCount      Int                 @default(0)
+  earliestAcceptedAt           DateTime?           @db.Timestamptz(3)
+  earliestAcceptedSubmissionId String?             @db.Uuid
+  latestAcceptedAt             DateTime?           @db.Timestamptz(3)
+  latestAcceptedSubmissionId   String?             @db.Uuid
+  coverageStartAt              DateTime?           @db.Timestamptz(3)
+  coverageState                MetricCoverageState
+  isSolved                     Boolean             @default(false)
+  rowVersion                   BigInt              @default(0)
+  user                         User                @relation(fields: [userId], references: [id], onDelete: Restrict)
+  roadmap                      Roadmap             @relation(fields: [roadmapId], references: [id], onDelete: Restrict)
+  problem                      Problem             @relation(fields: [problemId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, roadmapId, problemId, metricVersion])
+  @@index([roadmapId, problemId, metricVersion])
+  @@map("roadmap_progress_metrics")
+}
+
+model DerivedMetricCutover {
+  metricVersion    String              @id
+  activatedAt      DateTime            @db.Timestamptz(3)
+  cutoffAt         DateTime?           @db.Timestamptz(3)
+  coverageState    MetricCoverageState
+  status           MetricCutoverStatus
+  rebuildCursor    String?
+  scannedCount     BigInt              @default(0)
+  appliedCount     BigInt              @default(0)
+  skippedCount     BigInt              @default(0)
+  lastReconciledAt DateTime?           @db.Timestamptz(3)
+  updatedAt        DateTime            @updatedAt @db.Timestamptz(3)
+
+  @@map("derived_metric_cutovers")
+}
+
+model SchedulerProfileState {
+  profile       String    @id
+  roundCursor   BigInt    @default(0)
+  userCursor    String?
+  policyVersion String
+  leaseOwner    String?
+  leaseUntil    DateTime? @db.Timestamptz(3)
+  version       BigInt    @default(0)
+  updatedAt     DateTime  @updatedAt @db.Timestamptz(3)
+
+  @@map("scheduler_profile_states")
+}
+
+model SchedulerUserState {
+  profile         String
+  userId          String    @db.Uuid
+  deficit         BigInt    @default(0)
+  cost            BigInt    @default(0)
+  executionCursor String?
+  lastEligibleAt  DateTime? @db.Timestamptz(3)
+  revision        BigInt    @default(0)
+  user            User      @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@id([profile, userId])
+  @@index([profile, lastEligibleAt, userId])
+  @@map("scheduler_user_states")
+}
+
+model AdmissionWorkQuota {
+  executionId        String               @id @db.Uuid
+  ownerId            String               @db.Uuid
+  totalWorkUnits     BigInt
+  remainingWorkUnits BigInt
+  releasedAt         DateTime?            @db.Timestamptz(3)
+  version            BigInt               @default(0)
+  execution          InteractiveExecution @relation(fields: [executionId], references: [id], onDelete: Restrict)
+  owner              User                 @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+
+  @@map("admission_work_quotas")
+}
+
+model CapacityBudget {
+  scopeKind       ReservationScopeKind
+  scopeId         String
+  profileKey      String
+  ownerUserId     String?              @db.Uuid
+  configuredLimit Json
+  allocatedVector Json
+  version         BigInt               @default(0)
+  owner           User?                @relation(fields: [ownerUserId], references: [id], onDelete: Restrict)
+
+  @@id([scopeKind, scopeId, profileKey])
+  @@map("capacity_budgets")
+}
+
+model ExecutionRequestReceipt {
+  ownerId            String          @db.Uuid
+  requestType        RequestType
+  idempotencyKey     String
+  requestDigest      Bytes
+  protocol           RequestProtocol
+  acceptedResourceId String
+  acceptedAt         DateTime        @default(now()) @db.Timestamptz(3)
+  owner              User            @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+
+  @@id([ownerId, requestType, idempotencyKey])
+  @@index([acceptedResourceId])
+  @@map("execution_request_receipts")
+}
+
+model ExecutionProgressScope {
+  executionId        String               @db.Uuid
+  roadmapId          String               @db.Uuid
+  membershipEvidence Json
+  capturedAt         DateTime             @default(now()) @db.Timestamptz(3)
+  execution          InteractiveExecution @relation(fields: [executionId], references: [id], onDelete: Restrict)
+  roadmap            Roadmap              @relation(fields: [roadmapId], references: [id], onDelete: Restrict)
+
+  @@id([executionId, roadmapId])
+  @@map("execution_progress_scopes")
+}
+
+model DerivedMetricEffect {
+  metricVersion       String
+  submissionId        String             @db.Uuid
+  scopeKey            String
+  sourceDispositionId String             @db.Uuid
+  sourceDigest        Bytes
+  outcome             String
+  coverage            String
+  appliedAt           DateTime           @default(now()) @db.Timestamptz(3)
+  submission          Submission         @relation(fields: [submissionId], references: [id], onDelete: Restrict)
+  officialEvaluation  OfficialEvaluation @relation(fields: [sourceDispositionId], references: [id], onDelete: Restrict)
+
+  @@id([metricVersion, submissionId, scopeKey])
+  @@map("derived_metric_effects")
+}
+
+model SubmissionTaskViewLink {
+  submissionId     String                    @db.Uuid
+  snapshotId       String                    @db.Uuid
+  legacyResultId   String?                   @unique @db.Uuid
+  projectionState  String
+  projectionDigest Bytes?
+  updatedAt        DateTime                  @updatedAt @db.Timestamptz(3)
+  submission       Submission                @relation(fields: [submissionId], references: [id], onDelete: Restrict)
+  snapshot         ExecutionTestcaseSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Restrict)
+  legacyResult     SubmissionResult?         @relation(fields: [legacyResultId], references: [id], onDelete: Restrict)
+
+  @@id([submissionId, snapshotId])
+  @@map("submission_task_view_links")
 }

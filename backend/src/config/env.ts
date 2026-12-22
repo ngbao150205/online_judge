@@ -13,6 +13,7 @@ const environmentSchema = z.object({
   TERMS_VERSION: z.string().trim().min(1).default('v1'),
   SUBMISSION_TIMEOUT_SECONDS: z.coerce.number().int().min(60).max(86400).default(1800),
   MAINTENANCE_INTERVAL_SECONDS: z.coerce.number().int().min(1).max(300).default(5),
+  ADMISSION_QUOTA_AUDIT_INTERVAL_SECONDS: z.coerce.number().int().min(10).max(86400).default(300),
   WORKER_OFFLINE_SECONDS: z.coerce.number().int().min(20).max(300).default(45),
   SQS_AUTO_CREATE: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
   AI_API_URL: optionalUrl,
@@ -20,9 +21,52 @@ const environmentSchema = z.object({
   AI_MODEL: optionalText,
   AI_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(20000),
   PORT: z.coerce.number().int().min(1).max(65535).default(5001),
+  WORKER_GRPC_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  WORKER_GRPC_HOST: z.string().trim().min(1).default('0.0.0.0'),
+  WORKER_GRPC_PORT: z.coerce.number().int().min(1).max(65535).default(5002),
+  WORKER_GRPC_CA_FILE: optionalText,
+  WORKER_GRPC_TLS_CERT_FILE: optionalText,
+  WORKER_GRPC_TLS_KEY_FILE: optionalText,
+  WORKER_GRPC_TRUST_DOMAIN: optionalText,
+  WORKER_GRPC_OWNER_LEASE_SECONDS: z.coerce.number().int().min(10).max(3600).default(60),
+  WORKER_BUILD_CLAIM_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  WORKER_BUILD_LEASE_HMAC_KEY: optionalText,
+  WORKER_BUILD_LEASE_HMAC_KEY_VERSION: z.string().trim().min(1).max(32).default('v1'),
+  WORKER_BUILD_LEASE_SECONDS: z.coerce.number().int().min(10).max(3600).default(60),
+  WORKER_BUILD_INPUT_MAX_SOURCE_BYTES: z.coerce.number().int().min(1).max(65536).default(65536),
+  HOST_AGENT_PERMIT_CRYPTO_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  HOST_AGENT_PERMIT_ACTIVE_KEY_ID: optionalText,
+  HOST_AGENT_PERMIT_PRIVATE_KEY_FILE: optionalText,
+  HOST_AGENT_PERMIT_VERIFICATION_KEYS_FILE: optionalText,
+  HOST_AGENT_PERMIT_FORMAT_VERSION: optionalText,
+  HOST_AGENT_PERMIT_MAX_TTL_SECONDS: optionalText,
+  HOST_AGENT_PERMIT_V2_ACTIVE_KEY_ID: optionalText,
+  HOST_AGENT_PERMIT_V2_PRIVATE_KEY_FILE: optionalText,
+  HOST_AGENT_PERMIT_V2_VERIFICATION_KEYS_FILE: optionalText,
+  HOST_AGENT_PERMIT_V2_MAX_TTL_SECONDS: optionalText,
+  HOST_AGENT_API_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  HOST_AGENT_API_HOST: optionalText,
+  HOST_AGENT_API_PORT: z.coerce.number().int().min(1).max(65535).default(5443),
+  HOST_AGENT_API_CA_FILE: optionalText,
+  HOST_AGENT_API_TLS_CERT_FILE: optionalText,
+  HOST_AGENT_API_TLS_KEY_FILE: optionalText,
+  HOST_AGENT_API_TRUST_DOMAIN: optionalText,
+  HOST_AGENT_API_LEASE_SECONDS: z.coerce.number().int().min(10).max(3600).default(60),
+  HOST_AGENT_API_AUTHORIZATION_SECONDS: z.coerce.number().int().min(1).max(300).default(30),
   REDIS_URL: z.url().default('redis://localhost:6379'),
   RUN_TTL_SECONDS: z.coerce.number().int().min(60).max(86400).default(3600),
   RESULT_WORKER_ENABLED: z.enum(['true', 'false', '1', '0']).default('true').transform(value => value === 'true' || value === '1'),
+  CANONICAL_PLAYGROUND_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  CANONICAL_TRIAL_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  CANONICAL_SUBMIT_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  EXECUTION_BUILD_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(100).default(1),
+  EXECUTION_ADMISSION_MAX_SNAPSHOT_BYTES: z.coerce.number().int().min(1024).max(16777216).default(1048576),
+  EXECUTION_ADMISSION_USER_WORK_UNITS: z.coerce.number().int().min(1).max(10000000).default(1000),
+  EXECUTION_ADMISSION_GLOBAL_WORK_UNITS: z.coerce.number().int().min(1).max(100000000).default(10000),
+  EXECUTION_OUTPUT_LIMIT_BYTES: z.coerce.number().int().min(1024).max(67108864).default(1048576),
+  EXECUTION_POLICY_VERSION: z.string().trim().min(1).max(64).default('be-2.2-v1'),
+  EXECUTION_CPP_IMAGE_DIGEST: optionalText,
+  EXECUTION_PYTHON_IMAGE_DIGEST: optionalText,
   SQS_QUEUE_URL: optionalUrl, RESULT_QUEUE_URL: optionalUrl,
   SQS_ENDPOINT_URL: optionalUrl,
   AWS_REGION: z.string().min(1).default('ap-southeast-1'),
@@ -47,6 +91,61 @@ export function readEnvironment(input: NodeJS.ProcessEnv = process.env) {
   })) throw new Error('Cấu hình môi trường không hợp lệ: CORS_ORIGINS');
   if (input.NODE_ENV === 'production' && !parsed.data.RATE_LIMIT_ENABLED) {
     throw new Error('Cấu hình môi trường không hợp lệ: RATE_LIMIT_ENABLED');
+  }
+  if (parsed.data.WORKER_GRPC_ENABLED && (!parsed.data.WORKER_GRPC_CA_FILE || !parsed.data.WORKER_GRPC_TLS_CERT_FILE
+    || !parsed.data.WORKER_GRPC_TLS_KEY_FILE || !parsed.data.WORKER_GRPC_TRUST_DOMAIN)) {
+    throw new Error('Cấu hình môi trường không hợp lệ: WORKER_GRPC_CA_FILE, WORKER_GRPC_TLS_CERT_FILE, WORKER_GRPC_TLS_KEY_FILE, WORKER_GRPC_TRUST_DOMAIN');
+  }
+  if (parsed.data.WORKER_GRPC_ENABLED && !/^[a-z0-9.-]+(?::[0-9]+)?$/.test(parsed.data.WORKER_GRPC_TRUST_DOMAIN!)) {
+    throw new Error('Cấu hình môi trường không hợp lệ: WORKER_GRPC_TRUST_DOMAIN');
+  }
+  if (parsed.data.WORKER_BUILD_CLAIM_ENABLED && !parsed.data.WORKER_GRPC_ENABLED) {
+    throw new Error('Cấu hình môi trường không hợp lệ: WORKER_BUILD_CLAIM_ENABLED yêu cầu WORKER_GRPC_ENABLED');
+  }
+  if (parsed.data.WORKER_BUILD_CLAIM_ENABLED && (!parsed.data.WORKER_BUILD_LEASE_HMAC_KEY
+    || Buffer.byteLength(parsed.data.WORKER_BUILD_LEASE_HMAC_KEY, 'utf8') < 32)) {
+    throw new Error('Cấu hình môi trường không hợp lệ: WORKER_BUILD_LEASE_HMAC_KEY phải có ít nhất 32 byte khi Build claim được bật');
+  }
+  if (parsed.data.HOST_AGENT_API_ENABLED) {
+    const required = ['HOST_AGENT_API_HOST', 'HOST_AGENT_API_CA_FILE', 'HOST_AGENT_API_TLS_CERT_FILE', 'HOST_AGENT_API_TLS_KEY_FILE', 'HOST_AGENT_API_TRUST_DOMAIN'] as const;
+    const missing = required.filter(key => !parsed.data[key]);
+    if (missing.length) throw new Error(`Cấu hình môi trường không hợp lệ: ${missing.join(', ')}`);
+    if (!/^[a-z0-9.-]+(?::[0-9]+)?$/.test(parsed.data.HOST_AGENT_API_TRUST_DOMAIN!)) {
+      throw new Error('Cấu hình môi trường không hợp lệ: HOST_AGENT_API_TRUST_DOMAIN');
+    }
+    if (!parsed.data.WORKER_GRPC_ENABLED || !parsed.data.WORKER_BUILD_CLAIM_ENABLED || !parsed.data.WORKER_BUILD_LEASE_HMAC_KEY) {
+      throw new Error('Cấu hình môi trường không hợp lệ: HOST_AGENT_API_ENABLED yêu cầu WORKER_GRPC_ENABLED, WORKER_BUILD_CLAIM_ENABLED và WORKER_BUILD_LEASE_HMAC_KEY');
+    }
+  }
+  if (parsed.data.HOST_AGENT_PERMIT_CRYPTO_ENABLED) {
+    const required = [
+      'HOST_AGENT_PERMIT_ACTIVE_KEY_ID', 'HOST_AGENT_PERMIT_PRIVATE_KEY_FILE',
+      'HOST_AGENT_PERMIT_VERIFICATION_KEYS_FILE', 'HOST_AGENT_PERMIT_FORMAT_VERSION',
+      'HOST_AGENT_PERMIT_MAX_TTL_SECONDS', 'HOST_AGENT_PERMIT_V2_ACTIVE_KEY_ID',
+      'HOST_AGENT_PERMIT_V2_PRIVATE_KEY_FILE', 'HOST_AGENT_PERMIT_V2_VERIFICATION_KEYS_FILE',
+      'HOST_AGENT_PERMIT_V2_MAX_TTL_SECONDS',
+    ] as const;
+    const missing = required.filter(key => !parsed.data[key]);
+    if (missing.length) throw new Error(`Cấu hình môi trường không hợp lệ: ${missing.join(', ')}`);
+    if (parsed.data.HOST_AGENT_PERMIT_FORMAT_VERSION !== '1') {
+      throw new Error('Cấu hình môi trường không hợp lệ: HOST_AGENT_PERMIT_FORMAT_VERSION');
+    }
+    const ttl = parsed.data.HOST_AGENT_PERMIT_MAX_TTL_SECONDS!;
+    if (!/^[1-9][0-9]*$/.test(ttl) || BigInt(ttl) > 18446744073709551615n) {
+      throw new Error('Cấu hình môi trường không hợp lệ: HOST_AGENT_PERMIT_MAX_TTL_SECONDS');
+    }
+    const v2Ttl = parsed.data.HOST_AGENT_PERMIT_V2_MAX_TTL_SECONDS!;
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(parsed.data.HOST_AGENT_PERMIT_V2_ACTIVE_KEY_ID!)
+      || parsed.data.HOST_AGENT_PERMIT_V2_ACTIVE_KEY_ID === parsed.data.HOST_AGENT_PERMIT_ACTIVE_KEY_ID
+      || !/^[1-9][0-9]*$/.test(v2Ttl) || BigInt(v2Ttl) > 18446744073709551615n) {
+      throw new Error('Cấu hình môi trường không hợp lệ: HOST_AGENT_PERMIT_V2_ACTIVE_KEY_ID, HOST_AGENT_PERMIT_V2_MAX_TTL_SECONDS');
+    }
+  }
+  for (const key of ['EXECUTION_CPP_IMAGE_DIGEST', 'EXECUTION_PYTHON_IMAGE_DIGEST'] as const) {
+    const digest = parsed.data[key];
+    if (digest !== undefined && !/^sha256:[a-f0-9]{64}$/i.test(digest)) {
+      throw new Error(`Cấu hình môi trường không hợp lệ: ${key}`);
+    }
   }
   return parsed.data;
 }

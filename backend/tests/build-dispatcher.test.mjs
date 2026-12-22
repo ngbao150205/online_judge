@@ -18,13 +18,17 @@ test('listDispatchableBuildJobs returns pending jobs and rejects invalid limit',
       createdAt: new Date('2026-12-20T00:00:00.000Z'),
     },
   ];
+  let capturedSql = '';
   const db = {
-    async $queryRaw() {
+    async $queryRaw(query) {
+      capturedSql = String(query?.sql ?? (query?.strings ?? []).join('?'));
       return sample;
     },
   };
 
   const rows = await listDispatchableBuildJobs(db, { limit: 10, profile: 'cpp20' });
+  assert.match(capturedSql, /status\s*=\s*'QUEUED'/);
+  assert.doesNotMatch(capturedSql, /status\s*=\s*'PENDING'/);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].profile, 'cpp20');
 

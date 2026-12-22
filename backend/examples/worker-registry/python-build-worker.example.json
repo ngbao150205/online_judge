@@ -1,0 +1,15 @@
+{
+  "workerId": "build-python-node-01",
+  "stableHostIdentity": "host-identity-from-provisioning-system",
+  "pool": "BUILD",
+  "profile": "linux-amd64-python312",
+  "certificateKeyRef": "secret-manager://workers/build-python-node-01/client-key",
+  "certificateFile": ".local/pki/build-python-node-01-client.pem",
+  "capabilities": ["python.3.12"],
+  "resourceCapacity": {
+    "maxSlots": 2,
+    "cpuMillis": 4000,
+    "memoryBytes": 8589934592,
+    "diskBytes": 21474836480
+  }
+}

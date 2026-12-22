@@ -1,0 +1,15 @@
+{
+  "workerId": "build-node-01",
+  "stableHostIdentity": "host-identity-from-provisioning-system",
+  "pool": "BUILD",
+  "profile": "linux-amd64-cpp-gcc14",
+  "certificateKeyRef": "secret-manager://workers/build-node-01/client-key",
+  "certificateFile": ".local/pki/build-node-01-client.pem",
+  "capabilities": ["cpp.gcc14"],
+  "resourceCapacity": {
+    "maxSlots": 2,
+    "cpuMillis": 4000,
+    "memoryBytes": 8589934592,
+    "diskBytes": 21474836480
+  }
+}

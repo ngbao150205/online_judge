@@ -96,7 +96,7 @@ export async function listDispatchableBuildJobs(
              "deadlineAt",
              "createdAt"
       FROM build_jobs
-      WHERE status = 'PENDING'
+      WHERE status = 'QUEUED'
         AND profile = ${profileFilter}
         AND ("nextEligibleAt" IS NULL OR "nextEligibleAt" <= NOW())
         AND "deadlineAt" > NOW()
@@ -115,7 +115,7 @@ export async function listDispatchableBuildJobs(
            "deadlineAt",
            "createdAt"
     FROM build_jobs
-    WHERE status = 'PENDING'
+    WHERE status = 'QUEUED'
       AND ("nextEligibleAt" IS NULL OR "nextEligibleAt" <= NOW())
       AND "deadlineAt" > NOW()
     ORDER BY "createdAt" ASC

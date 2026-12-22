@@ -8,10 +8,11 @@ import apiRoutes from './routes/index.js';
 import prisma from './config/db.js';
 import { redisClient } from './config/redis.js';
 import { env } from './config/env.js';
+import { isInternalMonitoringPeer, metricsRegistry } from './monitoring/metrics.js';
 
 
 
-export function createApp() {
+export function createApp(options: { workerGrpcReady?: () => boolean } = {}) {
   const app = express();
 
   // 1. Cho phép Frontend React truy cập API
@@ -23,12 +24,25 @@ export function createApp() {
     res.setHeader("Cross-Origin-Embedder-Policy", "credentialless"); // Hoặc dùng "require-corp" nếu cần chặt chẽ hơn
     next();
   });
+
   app.set('etag', false);
   app.use(requestLogger);
   app.use(express.json({ limit: '1mb' }));
 
+  app.get('/metrics', async (req, res, next) => {
+    if (!isInternalMonitoringPeer(req.socket.remoteAddress)) return res.sendStatus(404);
+    try {
+      res.setHeader('Content-Type', metricsRegistry.contentType);
+      res.setHeader('Cache-Control', 'no-store');
+      res.end(await metricsRegistry.metrics());
+    } catch (error) {
+      next(error);
+    }
+  });
+
   app.get('/health', async (_req, res) => {
     try {
+      if (options.workerGrpcReady && !options.workerGrpcReady()) throw new Error('gRPC listener is not ready');
       await Promise.all([prisma.$queryRaw`SELECT 1`, redisClient.ping()]);
       res.json({ status: 'ok' });
     } catch {
