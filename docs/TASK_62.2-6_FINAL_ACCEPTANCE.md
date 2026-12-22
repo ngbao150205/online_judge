@@ -170,3 +170,17 @@ Static checks are recorded in the TASK 62.2-6D checkpoint. At this update, free 
 ```bash
 bash scripts/task-62.2-6b-postgres-acceptance.sh
 ```
+
+## 13. Milestone 1 Closure Addendum — Current `backend-dev` Verification (2026-12-23 +07)
+
+- **Branch / Base commit:** `backend-dev` at `26c3b02` (5 commits: `340e60a`, `c8afb64`, `2212712`, `22e59df`, `26c3b02`).
+- **Historical script note:** `scripts/task-62.2-6b-postgres-acceptance.sh` was intentionally kept unmodified because it pins `EXPECTED_HEAD=e9f40524b39b5fee48fd7e94e8f887cb35118584` and pre-`62.2-7..9` file SHA-256 digests. All equivalent acceptance gates were executed directly against `HEAD=26c3b02` with disposable PostgreSQL image `sha256:4d19eae3dfa404d597863062ea78fcf2874839e43ea13b5e04716d57aa081c2c` (plus restored test fixture `sandbox/worker/cmd/fake-build-worker/main.go` and 3 `gofmt` fixes).
+- **Fresh migration 15/15 + redeploy:** `FRESH_MIGRATION_COUNT=15`, `GATE1_FRESH=PASS` (latest migration: `20261217193000_jhlp2_launch_grant_bindings`).
+- **Legacy migration 14 -> 15 + redeploy:** `LEGACY_COUNT_BEFORE_15=14`, `LEGACY_COUNT_AFTER_15=15`, business-row snapshot unchanged before/after migration 15 and redeploy, `GATE2_LEGACY=PASS`.
+- **PostgreSQL JHLP/2 integration & TAP 6Q (`npm run test:migrations`):** `ok 1 - BE-2.1 migrations preserve legacy data and enforce persistence primitives`, marker `# \# TASK_62.2-6B_JHLP2_COVERAGE_EXECUTED` verified, `tests 1`, `pass 1`, `fail 0`, `cancelled 0`, `skipped 0`, `GATE3_PG_INTEGRATION_TAP=PASS`.
+- **Backend regression (clean env, `--test-concurrency=1`):** `tests 62`, `pass 60`, `fail 0`, `cancelled 0`, `skipped 2` (opt-in PostgreSQL/Redis integration tests; PostgreSQL test separately passed in Gate 3), `GATE4_BACKEND_REGRESSION=PASS`.
+- **Go static checks & race tests:** `go vet ./...`, `go test -count=1 ./...`, and `go test -race -count=1 ./...` passed on `26c3b02`; `gofmt -w` applied to `cmd/build-worker/hostagent_client_test.go`, `internal/build/containerd_runtime_test.go`, and `internal/router/router.go`, then re-verified with `GOFMT_UNFORMATTED=NONE`, `GO_VET_RC=0`, `GO_TEST_RACE_RC=0`.
+- **Protobuf sync (`scripts/proto-check.sh`):** `Generated protobuf code matches canonical proto.` (`GATE6_PROTO=PASS`).
+- **Disposable container cleanup:** `CLEANUP_REMOVED=kltn-m1-pg-20261222175032-70220`, `CLEANUP_REMOVED=kltn-m1-pg-bc6438361cc1a6d239b7d6ccd5c3846f`, `LEFTOVER_GATE3_CONTAINERS=NONE`; existing `judge_postgres` and `judge-system-monorepo-redis-1` remained `Up (healthy)`.
+- **Source integrity:** `sandbox/worker/cmd/fake-build-worker/main.go` restored from backup archive `judge-system-monorepo-working-tree.tar.gz` and tracked in Git so `backend/tests/migrations.integration.test.mjs:2093` remains reproducible. No `.env`, `*.key`, `.utm/`, or review tarballs tracked.
+- **Closure status:** `MILESTONE_1_CLOSED` (`TASK 62.2-7..10` already recorded as `PASS` in `docs/TASK_62.2-7_ACCEPTANCE.md` through `docs/TASK_62.2-10_ACCEPTANCE.md`).

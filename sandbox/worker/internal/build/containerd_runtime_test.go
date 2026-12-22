@@ -7,10 +7,10 @@ import (
 )
 
 type fakeContainerdClient struct {
-	events  []string
+	events   []string
 	lastSpec OCISpec
-	result  ContainerdTaskResult
-	runErr  error
+	result   ContainerdTaskResult
+	runErr   error
 }
 
 func (f *fakeContainerdClient) EnsureImage(_ context.Context, imageRef string) error {
