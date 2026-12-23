@@ -6,7 +6,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -147,20 +151,39 @@ func (c *nativeContainerdClient) CreateContainer(ctx context.Context, spec OCISp
 	if spec.NoNewPrivileges {
 		specOpts = append(specOpts, oci.WithNoNewPrivileges)
 	}
+	for _, nsName := range spec.Namespaces {
+		switch strings.ToLower(strings.TrimSpace(nsName)) {
+		case "pid":
+			specOpts = append(specOpts, oci.WithLinuxNamespace(specs.LinuxNamespace{Type: specs.PIDNamespace}))
+		case "ipc":
+			specOpts = append(specOpts, oci.WithLinuxNamespace(specs.LinuxNamespace{Type: specs.IPCNamespace}))
+		case "uts":
+			specOpts = append(specOpts, oci.WithLinuxNamespace(specs.LinuxNamespace{Type: specs.UTSNamespace}))
+		case "mount":
+			specOpts = append(specOpts, oci.WithLinuxNamespace(specs.LinuxNamespace{Type: specs.MountNamespace}))
+		case "network":
+			specOpts = append(specOpts, oci.WithLinuxNamespace(specs.LinuxNamespace{Type: specs.NetworkNamespace}))
+		case "cgroup":
+			specOpts = append(specOpts, oci.WithLinuxNamespace(specs.LinuxNamespace{Type: specs.CgroupNamespace}))
+		}
+	}
 	if spec.DisableNetwork {
 		specOpts = append(specOpts, oci.WithLinuxNamespace(specs.LinuxNamespace{Type: specs.NetworkNamespace}))
 	}
 
 	specOpts = append(specOpts, func(_ context.Context, _ oci.Client, _ *containers.Container, s *specs.Spec) error {
+		if s.Process == nil {
+			s.Process = &specs.Process{}
+		}
+		s.Process.Capabilities = &specs.LinuxCapabilities{}
 		if spec.User != nil {
-			if s.Process == nil {
-				s.Process = &specs.Process{}
-			}
 			s.Process.User = specs.User{
-				UID: spec.User.UID,
-				GID: spec.User.GID,
+				UID:            spec.User.UID,
+				GID:            spec.User.GID,
+				AdditionalGids: nil,
 			}
-			s.Process.Capabilities = &specs.LinuxCapabilities{}
+		} else {
+			s.Process.User.AdditionalGids = nil
 		}
 		if s.Linux == nil {
 			s.Linux = &specs.Linux{}
@@ -218,9 +241,34 @@ func (c *nativeContainerdClient) RunTask(ctx context.Context, containerID string
 	if err != nil {
 		return ContainerdTaskResult{}, fmt.Errorf("create task %s: %w", containerID, err)
 	}
-	defer func() {
+	cgroupDir := readProcessCgroupV2Path(task.Pid())
+	taskDeleted := false
+	deleteTask := func() {
+		if taskDeleted {
+			return
+		}
+		taskDeleted = true
 		_, _ = task.Delete(c.nsCtx(context.Background()), containerd.WithProcessKill)
-	}()
+	}
+	defer deleteTask()
+
+	waitIO := func() {
+		taskIO := task.IO()
+		if taskIO == nil {
+			return
+		}
+		done := make(chan struct{})
+		go func() {
+			taskIO.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			taskIO.Cancel()
+			<-done
+		}
+	}
 
 	waitCtx, cancelWait := context.WithCancel(c.nsCtx(context.Background()))
 	defer cancelWait()
@@ -234,18 +282,35 @@ func (c *nativeContainerdClient) RunTask(ctx context.Context, containerID string
 		return ContainerdTaskResult{}, fmt.Errorf("start task %s: %w", containerID, err)
 	}
 
+	collectResult := func(code uint32, timedOut, cancelled bool) ContainerdTaskResult {
+		// Read cgroup v2 counters before task.Delete removes the leaf cgroup directory.
+		oomKilled, cpuTimeMs := readCgroupV2Stats(cgroupDir)
+		dur := time.Since(start)
+		deleteTask()
+		waitIO()
+		outText, outTrunc := stdout.Snapshot()
+		errText, errTrunc := stderr.Snapshot()
+		return ContainerdTaskResult{
+			ExitCode:        code,
+			OOMKilled:       oomKilled,
+			Duration:        dur,
+			CPUTimeMs:       cpuTimeMs,
+			Stdout:          outText,
+			Stderr:          errText,
+			StdoutTruncated: outTrunc,
+			StderrTruncated: errTrunc,
+			TimedOut:        timedOut,
+			Cancelled:       cancelled,
+		}
+	}
+
 	select {
 	case status := <-exitCh:
 		code, _, waitErr := status.Result()
 		if waitErr != nil {
 			return ContainerdTaskResult{}, fmt.Errorf("read exit status %s: %w", containerID, waitErr)
 		}
-		return ContainerdTaskResult{
-			ExitCode: code,
-			Duration: time.Since(start),
-			Stdout:   stdout.String(),
-			Stderr:   stderr.String(),
-		}, nil
+		return collectResult(code, false, false), nil
 	case <-ctx.Done():
 		timedOut := ctx.Err() == context.DeadlineExceeded
 		cancelled := ctx.Err() == context.Canceled
@@ -254,31 +319,14 @@ func (c *nativeContainerdClient) RunTask(ctx context.Context, containerID string
 		defer timer.Stop()
 		select {
 		case status := <-exitCh:
+			res := collectResult(0, timedOut, cancelled)
 			if _, _, waitErr := status.Result(); waitErr != nil {
-				return ContainerdTaskResult{
-					Duration:  time.Since(start),
-					Stdout:    stdout.String(),
-					Stderr:    stderr.String(),
-					TimedOut:  timedOut,
-					Cancelled: cancelled,
-				}, fmt.Errorf("wait task %s after SIGKILL: %w", containerID, waitErr)
+				return res, fmt.Errorf("wait task %s after SIGKILL: %w", containerID, waitErr)
 			}
+			return res, nil
 		case <-timer.C:
-			return ContainerdTaskResult{
-				Duration:  time.Since(start),
-				Stdout:    stdout.String(),
-				Stderr:    stderr.String(),
-				TimedOut:  timedOut,
-				Cancelled: cancelled,
-			}, fmt.Errorf("task %s did not exit within 5s after SIGKILL", containerID)
+			return collectResult(0, timedOut, cancelled), fmt.Errorf("task %s did not exit within 5s after SIGKILL", containerID)
 		}
-		return ContainerdTaskResult{
-			Duration:  time.Since(start),
-			Stdout:    stdout.String(),
-			Stderr:    stderr.String(),
-			TimedOut:  timedOut,
-			Cancelled: cancelled,
-		}, nil
 	}
 }
 
@@ -364,23 +412,83 @@ func (c *nativeContainerdClient) EnsureContainerAbsent(ctx context.Context, cont
 const maxContainerdOutputBytes = 1 << 20 // 1 MiB per stream
 
 type limitedBuffer struct {
-	buf bytes.Buffer
-	max int
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	max       int
+	truncated bool
 }
 
 func (l *limitedBuffer) Write(p []byte) (int, error) {
 	origLen := len(p)
+	l.mu.Lock()
 	rem := l.max - l.buf.Len()
-	if rem > 0 {
-		if len(p) > rem {
-			p = p[:rem]
-		}
+	if rem <= 0 {
+		l.truncated = true
+	} else if len(p) > rem {
+		_, _ = l.buf.Write(p[:rem])
+		l.truncated = true
+	} else {
 		_, _ = l.buf.Write(p)
 	}
+	l.mu.Unlock()
 	// Always report full bytes consumed so the container pipe never stalls.
 	return origLen, nil
 }
 
-func (l *limitedBuffer) String() string {
-	return l.buf.String()
+func (l *limitedBuffer) Snapshot() (string, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String(), l.truncated
+}
+
+func readProcessCgroupV2Path(pid uint32) string {
+	if pid == 0 {
+		return ""
+	}
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if !strings.HasPrefix(line, "0::") {
+			continue
+		}
+		rel := strings.TrimSpace(strings.TrimPrefix(line, "0::"))
+		if !strings.HasPrefix(rel, "/") {
+			return ""
+		}
+		cleanRel := filepath.Clean(rel)
+		if cleanRel == "/" || strings.HasPrefix(cleanRel, "..") || strings.Contains(cleanRel, "/../") {
+			return ""
+		}
+		return filepath.Join("/sys/fs/cgroup", strings.TrimPrefix(cleanRel, "/"))
+	}
+	return ""
+}
+
+func readCgroupV2Stats(cgroupDir string) (oomKilled bool, cpuTimeMs uint64) {
+	if cgroupDir == "" {
+		return false, 0
+	}
+	if raw, err := os.ReadFile(filepath.Join(cgroupDir, "memory.events")); err == nil {
+		for _, line := range strings.Split(string(raw), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 2 && fields[0] == "oom_kill" {
+				if v, parseErr := strconv.ParseUint(fields[1], 10, 64); parseErr == nil && v > 0 {
+					oomKilled = true
+				}
+			}
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(cgroupDir, "cpu.stat")); err == nil {
+		for _, line := range strings.Split(string(raw), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 2 && fields[0] == "usage_usec" {
+				if v, parseErr := strconv.ParseUint(fields[1], 10, 64); parseErr == nil {
+					cpuTimeMs = v / 1000
+				}
+			}
+		}
+	}
+	return oomKilled, cpuTimeMs
 }

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -59,10 +60,12 @@ type ContainerdTaskResult struct {
 	OOMKilled bool
 	Duration  time.Duration
 	CPUTimeMs uint64
-	Stdout    string
-	Stderr    string
-	TimedOut  bool
-	Cancelled bool
+	Stdout          string
+	Stderr          string
+	StdoutTruncated bool
+	StderrTruncated bool
+	TimedOut        bool
+	Cancelled       bool
 }
 
 // ContainerdClient abstracts the real containerd gRPC client so lifecycle
@@ -289,6 +292,8 @@ func (r *ContainerdSandboxRuntime) RunBuildWithClient(
 	res.ContainerEvidence.TerminationVerified = true
 	res.ContainerEvidence.CPUTimeMs = taskRes.CPUTimeMs
 	res.Output = ProcessOutput{Stdout: []byte(taskRes.Stdout), Stderr: []byte(taskRes.Stderr)}
+	res.Evidence.StdoutTruncated = taskRes.StdoutTruncated
+	res.Evidence.StderrTruncated = taskRes.StderrTruncated
 
 	switch {
 	case taskRes.TimedOut:
@@ -302,8 +307,17 @@ func (r *ContainerdSandboxRuntime) RunBuildWithClient(
 		res.CompilerRejected = true
 	default:
 		if workspaceDir != "" {
-			if artifact, artErr := stageLocalArtifact(workspaceDir, input); artErr == nil {
+			artifact, artErr := stageLocalArtifact(workspaceDir, input)
+			if artErr == nil {
 				res.StagedArtifact = artifact
+			} else if len(input.Plan.Artifact.Paths) > 0 {
+				if errors.Is(artErr, os.ErrNotExist) {
+					res.InfrastructureErrorCode = "BUILD_ARTIFACT_MISSING"
+				} else {
+					res.InfrastructureErrorCode = "BUILD_ARTIFACT_INVALID"
+				}
+			} else if !errors.Is(artErr, os.ErrNotExist) {
+				res.InfrastructureErrorCode = "BUILD_ARTIFACT_INVALID"
 			}
 		}
 	}
@@ -344,31 +358,61 @@ func (a *localStagedArtifact) MarshalJSON() ([]byte, error) {
 	return json.Marshal(a.metadata)
 }
 
+var errArtifactUnsafe = errors.New("staged artifact is unsafe or not a regular file")
+
 func stageLocalArtifact(workspaceDir string, input Input) (StagedArtifact, error) {
 	outName := "a.out"
 	if len(input.Plan.Artifact.Paths) > 0 {
-		outName = filepath.Clean(input.Plan.Artifact.Paths[0])
+		outName = filepath.Clean(filepath.FromSlash(strings.TrimSpace(input.Plan.Artifact.Paths[0])))
 	}
-	if outName == "" || outName == "." || outName == ".." || filepath.IsAbs(outName) {
-		return nil, os.ErrInvalid
+	if outName == "" || outName == "." || outName == ".." || filepath.IsAbs(outName) || strings.ContainsAny(outName, "\\\x00") {
+		return nil, fmt.Errorf("%w: invalid artifact path", errArtifactUnsafe)
 	}
 
 	cleanWS := filepath.Clean(workspaceDir)
-	outPath := filepath.Join(cleanWS, outName)
-	rel, err := filepath.Rel(cleanWS, outPath)
-	if err != nil || rel == ".." || (len(rel) >= 3 && rel[:3] == ".."+string(filepath.Separator)) {
-		return nil, os.ErrInvalid
+	wsInfo, err := os.Lstat(cleanWS)
+	if err != nil {
+		return nil, err
+	}
+	if wsInfo.Mode()&os.ModeSymlink != 0 || !wsInfo.IsDir() {
+		return nil, fmt.Errorf("%w: workspace root is symlink or not a directory", errArtifactUnsafe)
 	}
 
-	f, err := os.Open(outPath)
+	outPath := filepath.Join(cleanWS, outName)
+	rel, err := filepath.Rel(cleanWS, outPath)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, fmt.Errorf("%w: artifact path escaped workspace", errArtifactUnsafe)
+	}
+
+	if parentRel := filepath.Dir(rel); parentRel != "." {
+		cur := cleanWS
+		for _, seg := range strings.Split(parentRel, string(filepath.Separator)) {
+			cur = filepath.Join(cur, seg)
+			segInfo, statErr := os.Lstat(cur)
+			if statErr != nil {
+				return nil, statErr
+			}
+			if segInfo.Mode()&os.ModeSymlink != 0 || !segInfo.IsDir() {
+				return nil, fmt.Errorf("%w: artifact parent directory is symlink or invalid", errArtifactUnsafe)
+			}
+		}
+	}
+
+	f, err := os.OpenFile(outPath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return nil, fmt.Errorf("%w: symlink artifact rejected", errArtifactUnsafe)
+		}
 		return nil, err
 	}
 	defer f.Close()
 
 	info, err := f.Stat()
-	if err != nil || info.IsDir() {
-		return nil, os.ErrNotExist
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: artifact is not a regular file", errArtifactUnsafe)
 	}
 
 	h := sha256.New()
