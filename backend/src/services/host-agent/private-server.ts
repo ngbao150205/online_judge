@@ -15,6 +15,7 @@ import {
 } from './registration.service.js';
 import { consumeHostLaunchGrant, issueHostLaunchGrant, type GrantSettings } from './launch-grant.service.js';
 import { acknowledgeHostAgentCommand, pollHostAgentCommands, reportHostAgentCommandSettlement } from './command.service.js';
+import { reconcileReportedHostAgentSettlements } from './settlement-reconciler.js';
 import { parseStrictJson, StrictJsonError } from './strict-json.js';
 
 const UUID = z.string().uuid();
@@ -270,5 +271,47 @@ export async function startHostAgentPrivateServer(): Promise<HostAgentPrivateSer
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('HOST_AGENT_PRIVATE_LISTENER_ADDRESS_INVALID');
   let closed = false;
-  return { address, close: async () => { if (closed) return; closed = true; await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); } };
+  let reconciling = false;
+  let inflightReconcile: Promise<void> | null = null;
+  const hostAgentSettings: HostAgentSettings = {
+    db: prisma,
+    leaseSeconds: env.HOST_AGENT_API_LEASE_SECONDS,
+    authorizationSeconds: env.HOST_AGENT_API_AUTHORIZATION_SECONDS,
+    workerTrustDomain: env.WORKER_GRPC_TRUST_DOMAIN ?? '',
+    backendInstanceId: process.env.BACKEND_INSTANCE_ID ?? 'backend-private-api',
+    buildLeaseHmacKey: env.WORKER_BUILD_LEASE_HMAC_KEY,
+    buildLeaseHmacKeyVersion: env.WORKER_BUILD_LEASE_HMAC_KEY_VERSION,
+  };
+  const runReconcile = (): Promise<void> => {
+    if (closed || reconciling) return Promise.resolve();
+    reconciling = true;
+    const task = reconcileReportedHostAgentSettlements(hostAgentSettings)
+      .then(result => {
+        if (result.failed.length > 0) {
+          console.warn('[HostAgent] settlement reconcile failures:', result.failed);
+        }
+      })
+      .catch(() => {
+        console.error('[HostAgent] settlement reconcile error');
+      })
+      .finally(() => {
+        reconciling = false;
+        inflightReconcile = null;
+      });
+    inflightReconcile = task;
+    return task;
+  };
+  const reconcileTimer = setInterval(() => { void runReconcile(); }, 2_000);
+  reconcileTimer.unref();
+  void runReconcile();
+  return {
+    address,
+    close: async () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(reconcileTimer);
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      if (inflightReconcile) await inflightReconcile;
+    },
+  };
 }

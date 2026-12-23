@@ -197,6 +197,17 @@ func (r *ContainerdSandboxRuntime) RunBuildWithClient(
 		res.InfrastructureErrorCode = "CONTAINERD_CLIENT_UNAVAILABLE"
 		return res
 	}
+	if err := ctx.Err(); err != nil {
+		if err == context.Canceled {
+			res.Evidence.Reason = TerminationCancelled
+		} else {
+			res.Evidence.Reason = TerminationBuildTimeout
+			res.BuildTimeoutCode = "BUILD_TIMEOUT"
+		}
+		res.Evidence.TerminationObserved = true
+		res.ContainerEvidence.TerminationVerified = true
+		return res
+	}
 	if err := r.Prepare(ctx, prep); err != nil {
 		res.ConfigurationErrorCode = "CONTAINERD_PREPARE_FAILED"
 		return res
@@ -212,6 +223,17 @@ func (r *ContainerdSandboxRuntime) RunBuildWithClient(
 
 	if err := client.EnsureImage(ctx, spec.ImageRef); err != nil {
 		res.InfrastructureErrorCode = "CONTAINERD_IMAGE_ERROR"
+		return res
+	}
+	if err := ctx.Err(); err != nil {
+		if err == context.Canceled {
+			res.Evidence.Reason = TerminationCancelled
+		} else {
+			res.Evidence.Reason = TerminationBuildTimeout
+			res.BuildTimeoutCode = "BUILD_TIMEOUT"
+		}
+		res.Evidence.TerminationObserved = true
+		res.ContainerEvidence.TerminationVerified = true
 		return res
 	}
 	if err := client.CreateContainer(ctx, spec, r.cfg.Snapshotter, r.cfg.RuntimeClass); err != nil {
@@ -233,7 +255,9 @@ func (r *ContainerdSandboxRuntime) RunBuildWithClient(
 	res.ContainerEvidence.Started = true
 	taskRes, err := client.RunTask(ctx, spec.ContainerID)
 	if err != nil {
-		_ = client.KillTask(context.Background(), spec.ContainerID)
+		killCtx, killCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = client.KillTask(killCtx, spec.ContainerID)
+		killCancel()
 		res.InfrastructureErrorCode = "CONTAINERD_TASK_FAILED"
 		return res
 	}

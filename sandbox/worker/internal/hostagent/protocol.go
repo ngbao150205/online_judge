@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"path"
@@ -147,6 +148,7 @@ func NewProtocolHandler(handlers map[string]OperationHandler) http.Handler {
 		result, err := handler(operationContext, peer, envelope, bytes.Clone(body))
 		if err != nil {
 			code, status := safeOperationError(err)
+			log.Printf("host-agent op=%s requestId=%s code=%s status=%d err=%v", envelope.Operation, envelope.RequestID, code, status, err)
 			writeProtocolError(w, status, code, envelope.RequestID)
 			return
 		}
@@ -438,10 +440,14 @@ func safeOperationError(err error) (string, int) {
 		return "UNAUTHORIZED_PEER", http.StatusForbidden
 	case errors.Is(err, ErrProtocolVersion):
 		return "UNSUPPORTED_API_VERSION", http.StatusBadRequest
+	case errors.Is(err, ErrInvalidIdentity):
+		return "INVALID_IDENTITY", http.StatusBadRequest
+	case errors.Is(err, ErrProtocolRequest):
+		return "INVALID_REQUEST", http.StatusBadRequest
 	case errors.Is(err, ErrHandlerUnavailable):
 		return "OPERATION_UNAVAILABLE", http.StatusServiceUnavailable
 	default:
-		return "REQUEST_REJECTED", http.StatusBadRequest
+		return "INTERNAL_ERROR", http.StatusInternalServerError
 	}
 }
 

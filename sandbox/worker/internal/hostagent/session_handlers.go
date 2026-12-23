@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -739,19 +740,105 @@ func (s *BuildSessionStore) RunBuildHandler() OperationHandler {
 			processUID = peer.UID()
 			processGID = uint32(s.workspaceGID)
 		}
-		ws.state = "BUILDING"
-		ws.stateVersion++
-		s.mu.Unlock()
-
-		revertReady := func() {
-			s.mu.Lock()
-			ws.state = "READY"
-			ws.stateVersion++
+		runID, err := newSessionUUID()
+		if err != nil {
 			s.mu.Unlock()
+			return OperationResult{}, err
 		}
-
 		runCtx, cancel := context.WithDeadline(ctx, deadline)
 		defer cancel()
+
+		run := &runRecord{
+			owner:         owner,
+			workspaceID:   ws.workspaceID,
+			runID:         runID,
+			status:        "RUNNING",
+			cancel:        cancel,
+			done:          make(chan struct{}),
+			cancellations: make(map[string]struct{}),
+		}
+		ws.state = "BUILDING"
+		ws.stateVersion++
+		s.runs[runID] = run
+		s.attemptRun[owner] = runID
+		s.mu.Unlock()
+
+		finishPreLaunch := func(callErr error, consumeAttempted, grantConsumed bool) (OperationResult, error) {
+			s.mu.Lock()
+			canceled := len(run.cancellations) > 0 || runCtx.Err() == context.Canceled
+			if !canceled && !grantConsumed {
+				delete(s.runs, runID)
+				delete(s.attemptRun, owner)
+				run.status = "ABORTED"
+				run.cancel = nil
+				close(run.done)
+				ws.state = "READY"
+				ws.stateVersion++
+				s.mu.Unlock()
+				return OperationResult{}, callErr
+			}
+			status := "CANCELLED"
+			failureCode := "CANCELLED"
+			if !canceled {
+				if errors.Is(callErr, context.DeadlineExceeded) {
+					status = "BUILD_TIMEOUT"
+					failureCode = "BUILD_TIMEOUT"
+				} else {
+					status = "SYSTEM_ERROR"
+					failureCode = "PRE_LAUNCH_FAILED"
+					if callErr != nil {
+						var bcErr *BackendControlError
+						if errors.As(callErr, &bcErr) && bcErr.Code != "" {
+							failureCode = bcErr.Code
+						}
+					}
+				}
+			}
+			evidence := struct {
+				RunID            string `json:"runId"`
+				Status           string `json:"status"`
+				NotLaunched      bool   `json:"notLaunched"`
+				ConsumeAttempted bool   `json:"consumeAttempted"`
+				GrantConsumed    bool   `json:"grantConsumed"`
+			}{
+				RunID:            runID,
+				Status:           status,
+				NotLaunched:      true,
+				ConsumeAttempted: consumeAttempted,
+				GrantConsumed:    grantConsumed,
+			}
+			raw, _ := json.Marshal(evidence)
+			sum := sha256.Sum256(raw)
+			digest := hex.EncodeToString(sum[:])
+			payload := &runResultPayload{
+				RunID:               runID,
+				Status:              status,
+				ResultDigest:        digest,
+				ArtifactDisposition: "NOT_REQUIRED",
+				FailureCode:         failureCode,
+			}
+			run.status = status
+			run.result = payload
+			run.cancel = nil
+			close(run.done)
+			ws.state = "RESULT_READY"
+			ws.stateVersion++
+			s.mu.Unlock()
+
+			if !canceled && !errors.Is(callErr, context.DeadlineExceeded) && callErr != nil {
+				return OperationResult{}, callErr
+			}
+			return OperationResult{
+				StatusCode: http.StatusOK,
+				Data: map[string]any{
+					"runId":               runID,
+					"state":               status,
+					"resultDigest":        digest,
+					"artifactDisposition": "NOT_REQUIRED",
+					"failureCode":         failureCode,
+				},
+			}, nil
+		}
 
 		var input build.Input
 		if s.resolveWithWorkspace != nil {
@@ -760,8 +847,7 @@ func (s *BuildSessionStore) RunBuildHandler() OperationHandler {
 			input, err = s.resolve(runCtx, peer, env, req)
 		}
 		if err != nil {
-			revertReady()
-			return OperationResult{}, err
+			return finishPreLaunch(err, false, false)
 		}
 		if s.scratchProvider != nil {
 			input.WorkspacePath = daemonPath
@@ -776,11 +862,12 @@ func (s *BuildSessionStore) RunBuildHandler() OperationHandler {
 			input.DeadlineAt = deadline
 		}
 
+		consumeAttempted := false
+		grantConsumed := false
 		if s.backendAuth != nil {
 			epoch := s.fencingEpoch()
 			if !canonicalPositiveDecimal(epoch) {
-				revertReady()
-				return OperationResult{}, fmt.Errorf("host agent fencing epoch unavailable")
+				return finishPreLaunch(fmt.Errorf("host agent fencing epoch unavailable"), false, false)
 			}
 			grantCtx, cancelGrant := context.WithTimeout(runCtx, defaultBackendCallTimeout)
 			defer cancelGrant()
@@ -801,18 +888,24 @@ func (s *BuildSessionStore) RunBuildHandler() OperationHandler {
 				PolicyDigestHex:          s.policyDigest,
 			})
 			if err != nil {
-				revertReady()
-				return OperationResult{}, err
+				return finishPreLaunch(err, false, false)
 			}
 			if issueResp.CurrentUsability != "USABLE" {
-				revertReady()
 				code := issueResp.CurrentUsability
 				if issueResp.CurrentUsabilityCode != nil && *issueResp.CurrentUsabilityCode != "" {
 					code = *issueResp.CurrentUsabilityCode
 				}
-				return OperationResult{}, fmt.Errorf("%w: launch grant not usable (%s)", ErrProtocolRequest, code)
+				return finishPreLaunch(fmt.Errorf("%w: launch grant not usable (%s)", ErrProtocolRequest, code), false, false)
 			}
 
+			s.mu.Lock()
+			canceledBeforeConsume := len(run.cancellations) > 0 || runCtx.Err() == context.Canceled
+			s.mu.Unlock()
+			if canceledBeforeConsume {
+				return finishPreLaunch(context.Canceled, false, false)
+			}
+
+			consumeAttempted = true
 			if _, err := s.backendAuth.ConsumeLaunchGrant(grantCtx, issueResp.GrantID, LaunchGrantConsumptionRequest{
 				RequestID:                "grant-consume-" + req.BuildAttemptID + "-g" + req.Generation,
 				FencingEpoch:             epoch,
@@ -824,30 +917,21 @@ func (s *BuildSessionStore) RunBuildHandler() OperationHandler {
 				WorkspaceID:              wsID,
 				PermitDigestHex:          issueResp.Permit.DigestHex,
 			}); err != nil {
-				revertReady()
-				return OperationResult{}, err
+				return finishPreLaunch(err, true, false)
 			}
+			grantConsumed = true
 		}
 
-		runID, err := newSessionUUID()
-		if err != nil {
-			revertReady()
-			return OperationResult{}, err
-		}
-
-		run := &runRecord{
-			owner:         owner,
-			workspaceID:   ws.workspaceID,
-			runID:         runID,
-			status:        "RUNNING",
-			cancel:        cancel,
-			done:          make(chan struct{}),
-			cancellations: make(map[string]struct{}),
-		}
 		s.mu.Lock()
-		s.runs[runID] = run
-		s.attemptRun[owner] = runID
+		preCancel := len(run.cancellations) > 0 || runCtx.Err() == context.Canceled
+		preDeadline := runCtx.Err() == context.DeadlineExceeded
 		s.mu.Unlock()
+		if preCancel {
+			return finishPreLaunch(context.Canceled, consumeAttempted, grantConsumed)
+		}
+		if preDeadline {
+			return finishPreLaunch(context.DeadlineExceeded, consumeAttempted, grantConsumed)
+		}
 
 		res := s.runner.RunBuild(runCtx, input)
 		status, failureCode, disposition, digest := classifySandboxResult(runCtx.Err(), res)

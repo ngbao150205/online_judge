@@ -19,7 +19,10 @@ import (
 	"time"
 )
 
-var errBtrfsQgroupNotFound = errors.New("Btrfs qgroup row not found")
+var (
+	errBtrfsQgroupNotFound     = errors.New("Btrfs qgroup row not found")
+	errBtrfsQgroupInconsistent = errors.New("Btrfs qgroup accounting is inconsistent; rescan required")
+)
 
 // BtrfsScratchConfig describes two paths to the same host Btrfs directory:
 // WorkerRoot is visible in this process and DaemonRoot is the path visible to
@@ -352,6 +355,9 @@ func parseBtrfsQgroupLimit(output, qgroup string) (uint64, error) {
 }
 
 func parseBtrfsQgroupAccounting(output, qgroup string) (uint64, uint64, error) {
+	if strings.Contains(strings.ToLower(output), "inconsistent") {
+		return 0, 0, errBtrfsQgroupInconsistent
+	}
 	for _, line := range strings.Split(output, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 4 || fields[0] != qgroup {

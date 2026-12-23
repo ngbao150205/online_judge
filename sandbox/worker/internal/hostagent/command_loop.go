@@ -115,25 +115,44 @@ func (l *CommandLoop) RunOnce(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("poll commands: %w", err)
 	}
 
-	processed := 0
+	var (
+		processed int
+		firstErr  error
+	)
 	for _, cmd := range resp.Commands {
 		if cmd.CommandType != CommandTypeCancelBuild {
-			return processed, fmt.Errorf("unsupported command type %q for command %s", cmd.CommandType, cmd.CommandID)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("unsupported command type %q for command %s", cmd.CommandType, cmd.CommandID)
+			}
+			continue
 		}
 		if _, err := l.client.AckCommand(ctx, cmd.CommandID, CommandAckRequest{
 			FencingEpoch: l.fencingEpoch,
 		}); err != nil {
-			return processed, fmt.Errorf("ack command %s: %w", cmd.CommandID, err)
+			wrapped := fmt.Errorf("ack command %s: %w", cmd.CommandID, err)
+			if isFatalBackendControlError(wrapped) {
+				return processed, wrapped
+			}
+			if firstErr == nil {
+				firstErr = wrapped
+			}
+			continue
 		}
 
 		evidence, err := l.handler(ctx, cmd)
 		if err != nil {
-			return processed, fmt.Errorf("handle CANCEL_BUILD %s: %w", cmd.CommandID, err)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("handle CANCEL_BUILD %s: %w", cmd.CommandID, err)
+			}
+			continue
 		}
 		digest := strings.TrimSpace(evidence.DigestHex)
 		ref := strings.TrimSpace(evidence.Reference)
 		if digest == "" || ref == "" {
-			return processed, fmt.Errorf("empty settlement evidence for command %s", cmd.CommandID)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("empty settlement evidence for command %s", cmd.CommandID)
+			}
+			continue
 		}
 
 		if _, err := l.client.ReportCommandSettlement(ctx, cmd.CommandID, CommandSettlementReportRequest{
@@ -141,19 +160,26 @@ func (l *CommandLoop) RunOnce(ctx context.Context) (int, error) {
 			EvidenceDigestHex: digest,
 			EvidenceReference: ref,
 		}); err != nil {
-			return processed, fmt.Errorf("report settlement for command %s: %w", cmd.CommandID, err)
+			wrapped := fmt.Errorf("report settlement for command %s: %w", cmd.CommandID, err)
+			if isFatalBackendControlError(wrapped) {
+				return processed, wrapped
+			}
+			if firstErr == nil {
+				firstErr = wrapped
+			}
+			continue
 		}
 
 		processed++
-		if canonicalNonNegativeDecimal(cmd.CommandCursor) {
+		if firstErr == nil && canonicalNonNegativeDecimal(cmd.CommandCursor) {
 			l.setCursor(cmd.CommandCursor)
 		}
 	}
 
-	if resp.NextCursor != "" && canonicalNonNegativeDecimal(resp.NextCursor) {
+	if firstErr == nil && resp.NextCursor != "" && canonicalNonNegativeDecimal(resp.NextCursor) {
 		l.setCursor(resp.NextCursor)
 	}
-	return processed, nil
+	return processed, firstErr
 }
 
 // Run polls continuously until ctx is cancelled. Transient cycle errors are returned to onError if provided.
