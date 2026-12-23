@@ -31,7 +31,7 @@ func TestJournalBootstrapSetsNotReadyAndWALFull(t *testing.T) {
 	defer func() { _ = j.Close() }()
 
 	mode := j.Mode()
-	if mode.JournalMode != "wal" || mode.Synchronous != 2 || mode.ForeignKeys != 1 || mode.SchemaVersion != 1 {
+	if mode.JournalMode != "wal" || mode.Synchronous != 2 || mode.ForeignKeys != 1 || mode.SchemaVersion != journalSchemaVersion {
 		t.Fatalf("unexpected journal mode: %+v", mode)
 	}
 	ready, err := j.ReconciliationReady(ctx)
@@ -211,9 +211,13 @@ func TestJournalRecoveryInvariantsAndLifecycle(t *testing.T) {
 		t.Fatalf("expected ErrJournalInvalidTransition reopening RELEASED workspace, got %v", err)
 	}
 
-	// Still blocked because command is only ACKNOWLEDGED.
-	if err := j.TryMarkReconciliationReady(ctx); !errors.Is(err, ErrReconciliationPending) {
-		t.Fatalf("expected ErrReconciliationPending with open command, got %v", err)
+	// Local resources are clean so activation readiness unlocks even while command settlement resumes.
+	if err := j.TryMarkReconciliationReady(ctx); err != nil {
+		t.Fatalf("expected TryMarkReconciliationReady to unlock when resources are clean, got %v", err)
+	}
+	stillPending, err := j.ReconciliationPending(ctx)
+	if err != nil || !stillPending.ResourcesClean() || stillPending.Clean() || len(stillPending.Commands) != 1 {
+		t.Fatalf("expected ResourcesClean=true and 1 pending command, got %+v err=%v", stillPending, err)
 	}
 
 	cmd.State = CommandStateSettlementReported

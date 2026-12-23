@@ -1535,12 +1535,12 @@ func (s *BuildSessionStore) IsWorkspaceReleased(ctx context.Context, workspaceID
 	ws, ok := s.workspaces[workspaceID]
 	memReleased := ok && ws.state == "RELEASED"
 	s.mu.Unlock()
-	if !memReleased {
+	if ok && !memReleased {
 		return false
 	}
 	if s.journal != nil {
 		jw, err := s.journal.GetWorkspace(ctx, workspaceID)
 		return err == nil && jw.State == WorkspaceStateReleased && jw.CleanupVerified
 	}
-	return true
+	return memReleased
 }

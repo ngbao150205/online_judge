@@ -158,6 +158,8 @@ func main() {
 				_ = journal.Close()
 				log.Fatalf("refusing backend activation while startup reconciliation is pending")
 			}
+		} else if len(pending.Commands) > 0 {
+			log.Printf("startup reconciliation ready for local resources; resuming %d pending command settlement(s)", len(pending.Commands))
 		}
 		sessionCfg.Journal = journal
 	}

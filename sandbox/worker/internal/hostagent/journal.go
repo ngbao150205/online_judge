@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	journalSchemaVersion = 1
+	journalSchemaVersion = 2
 
 	WorkspaceStateAcquiring   = "ACQUIRING"
 	WorkspaceStateReady       = "READY"
@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS journal_meta (
 	schema_version INTEGER NOT NULL,
 	stable_host_identity TEXT NOT NULL,
 	last_command_cursor TEXT NOT NULL DEFAULT '0',
+	last_activated_epoch TEXT NOT NULL DEFAULT '',
 	reconciliation_ready INTEGER NOT NULL DEFAULT 0 CHECK (reconciliation_ready IN (0, 1)),
 	reconciled_at_ns INTEGER,
 	updated_at_ns INTEGER NOT NULL
@@ -235,6 +236,12 @@ func (p PendingReconciliation) Clean() bool {
 	return len(p.Workspaces) == 0 && len(p.Runs) == 0 && len(p.Commands) == 0
 }
 
+// ResourcesClean reports whether all local workspaces and runs are resolved,
+// independent of pending command settlement reports that resume after activation.
+func (p PendingReconciliation) ResourcesClean() bool {
+	return len(p.Workspaces) == 0 && len(p.Runs) == 0
+}
+
 type Journal struct {
 	mu                 sync.Mutex
 	db                 *sql.DB
@@ -409,14 +416,27 @@ func bootstrapJournalSchema(ctx context.Context, db *sql.DB, hostID string, nowN
 	err = tx.QueryRowContext(ctx, `SELECT schema_version, stable_host_identity FROM journal_meta WHERE id = 1`).Scan(&existingVersion, &existingHost)
 	if errors.Is(err, sql.ErrNoRows) {
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO journal_meta (id, schema_version, stable_host_identity, last_command_cursor, reconciliation_ready, reconciled_at_ns, updated_at_ns)
-			VALUES (1, ?, ?, '0', 0, NULL, ?)
+			INSERT INTO journal_meta (id, schema_version, stable_host_identity, last_command_cursor, last_activated_epoch, reconciliation_ready, reconciled_at_ns, updated_at_ns)
+			VALUES (1, ?, ?, '0', '', 0, NULL, ?)
 		`, journalSchemaVersion, hostID, nowNs); err != nil {
 			return fmt.Errorf("insert journal_meta: %w", err)
 		}
 	} else if err != nil {
 		return fmt.Errorf("read journal_meta: %w", err)
 	} else {
+		if existingVersion == 1 {
+			if _, err := tx.ExecContext(ctx, `
+				ALTER TABLE journal_meta ADD COLUMN last_activated_epoch TEXT NOT NULL DEFAULT ''
+			`); err != nil {
+				return fmt.Errorf("migrate journal_meta v1->v2 add last_activated_epoch: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE journal_meta SET schema_version = ?, updated_at_ns = ? WHERE id = 1
+			`, journalSchemaVersion, nowNs); err != nil {
+				return fmt.Errorf("migrate journal_meta v1->v2 bump schema_version: %w", err)
+			}
+			existingVersion = journalSchemaVersion
+		}
 		if existingVersion != journalSchemaVersion {
 			return fmt.Errorf("%w: schema_version=%d, want %d", ErrJournalCorrupt, existingVersion, journalSchemaVersion)
 		}
@@ -605,7 +625,8 @@ func loadPendingLocked(ctx context.Context, q interface {
 }
 
 // TryMarkReconciliationReady transitions reconciliation_ready to 1 atomically
-// only if zero unresolved workspaces, runs, or commands remain in the journal.
+// once all local workspaces and runs are resolved. Pending command settlements
+// are resumed by CommandLoop after backend activation.
 func (j *Journal) TryMarkReconciliationReady(ctx context.Context) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -622,7 +643,7 @@ func (j *Journal) TryMarkReconciliationReady(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !pending.Clean() {
+	if !pending.ResourcesClean() {
 		return fmt.Errorf("%w: workspaces=%d runs=%d commands=%d",
 			ErrReconciliationPending, len(pending.Workspaces), len(pending.Runs), len(pending.Commands))
 	}
@@ -633,6 +654,127 @@ func (j *Journal) TryMarkReconciliationReady(ctx context.Context) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// LastActivatedEpoch returns the last fencing epoch durably persisted after Activate,
+// or empty string if this journal has not activated against a Backend yet.
+func (j *Journal) LastActivatedEpoch(ctx context.Context) (string, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.db == nil {
+		return "", ErrJournalClosed
+	}
+	var epoch string
+	if err := j.db.QueryRowContext(ctx, `SELECT last_activated_epoch FROM journal_meta WHERE id = 1`).Scan(&epoch); err != nil {
+		return "", fmt.Errorf("read last_activated_epoch: %w", err)
+	}
+	return strings.TrimSpace(epoch), nil
+}
+
+// RecordActivatedEpoch persists the fencing epoch assigned by Backend Activate.
+// It refuses invalid values and regressions below the previously persisted epoch.
+func (j *Journal) RecordActivatedEpoch(ctx context.Context, epoch string) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.db == nil {
+		return ErrJournalClosed
+	}
+	epoch = strings.TrimSpace(epoch)
+	if !canonicalPositiveDecimal(epoch) {
+		return fmt.Errorf("%w: invalid activated fencing epoch %q", ErrInvalidConfiguration, epoch)
+	}
+	tx, err := j.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var current string
+	if err := tx.QueryRowContext(ctx, `SELECT last_activated_epoch FROM journal_meta WHERE id = 1`).Scan(&current); err != nil {
+		return fmt.Errorf("read current last_activated_epoch: %w", err)
+	}
+	current = strings.TrimSpace(current)
+	if current != "" {
+		if !canonicalPositiveDecimal(current) {
+			return fmt.Errorf("%w: corrupt stored last_activated_epoch %q", ErrJournalCorrupt, current)
+		}
+		if compareCanonicalDecimal(epoch, current) < 0 {
+			return fmt.Errorf("%w: activated epoch regressed from %s to %s", ErrJournalInvalidTransition, current, epoch)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE journal_meta SET last_activated_epoch = ?, updated_at_ns = ? WHERE id = 1
+	`, epoch, j.nowNs()); err != nil {
+		return fmt.Errorf("update last_activated_epoch: %w", err)
+	}
+	return tx.Commit()
+}
+
+// GetTerminalRunByAttempt returns the single verified terminal run matching an attempt
+// tuple for post-restart CANCEL_BUILD settlement replay. Fails closed on ambiguity or
+// non-terminal/unverified state.
+func (j *Journal) GetTerminalRunByAttempt(ctx context.Context, executionID, buildAttemptID, generation string) (JournalRun, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.db == nil {
+		return JournalRun{}, ErrJournalClosed
+	}
+	rows, err := j.db.QueryContext(ctx, `
+		SELECT run_id, workspace_id, worker_id, execution_id, build_attempt_id, generation,
+		       container_id, state, termination_verified, result_digest, artifact_disposition,
+		       failure_code, grant_id, created_at_ns, updated_at_ns
+		FROM run_entries
+		WHERE execution_id = ? AND build_attempt_id = ? AND generation = ?
+		ORDER BY updated_at_ns DESC
+	`, executionID, buildAttemptID, generation)
+	if err != nil {
+		return JournalRun{}, fmt.Errorf("query run by attempt: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var nonAborted []JournalRun
+	var aborted []JournalRun
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return JournalRun{}, err
+		}
+		if r.State == RunStateAborted {
+			aborted = append(aborted, r)
+		} else {
+			nonAborted = append(nonAborted, r)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return JournalRun{}, err
+	}
+
+	var chosen JournalRun
+	switch {
+	case len(nonAborted) > 1:
+		return JournalRun{}, fmt.Errorf("%w: ambiguous runs for attempt %s generation %s", ErrJournalConflict, buildAttemptID, generation)
+	case len(nonAborted) == 1:
+		chosen = nonAborted[0]
+	case len(aborted) == 0:
+		return JournalRun{}, ErrJournalNotFound
+	default:
+		worker := aborted[0].WorkerID
+		for _, r := range aborted[1:] {
+			if r.WorkerID != worker {
+				return JournalRun{}, fmt.Errorf("%w: ambiguous aborted runs for attempt %s generation %s", ErrJournalConflict, buildAttemptID, generation)
+			}
+		}
+		chosen = aborted[0]
+	}
+	switch chosen.State {
+	case RunStateSucceeded, RunStateCompileError, RunStateBuildTimeout, RunStateSystemError, RunStateCancelled, RunStateAborted:
+	default:
+		return JournalRun{}, fmt.Errorf("%w: run %s in non-terminal state %s", ErrReconciliationPending, chosen.RunID, chosen.State)
+	}
+	if !chosen.TerminationVerified || chosen.ResultDigest == "" {
+		return JournalRun{}, fmt.Errorf("%w: run %s missing verified termination digest", ErrReconciliationPending, chosen.RunID)
+	}
+	return chosen, nil
 }
 
 func (j *Journal) UpsertWorkspace(ctx context.Context, ws JournalWorkspace) error {

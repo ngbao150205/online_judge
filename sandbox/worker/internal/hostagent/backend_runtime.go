@@ -193,11 +193,27 @@ func (l *ControlLifecycle) Bootstrap(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("HOST_AGENT_BACKEND_RESPONSE_INVALID: unexpected register state %q", regResp.State)
 	}
 
+	effectiveExpected := l.expectedFencingEpoch
+	if l.journal != nil {
+		storedEpoch, err := l.journal.LastActivatedEpoch(ctx)
+		if err != nil {
+			return "", fmt.Errorf("read journal last activated epoch: %w", err)
+		}
+		if storedEpoch != "" {
+			if !canonicalPositiveDecimal(storedEpoch) {
+				return "", fmt.Errorf("%w: invalid stored last_activated_epoch %q", ErrJournalCorrupt, storedEpoch)
+			}
+			if compareCanonicalDecimal(storedEpoch, effectiveExpected) > 0 {
+				effectiveExpected = storedEpoch
+			}
+		}
+	}
+
 	actReqID, err := newSessionUUID()
 	if err != nil {
 		return "", err
 	}
-	actResp, err := l.client.Activate(ctx, actReqID, l.expectedFencingEpoch, true)
+	actResp, err := l.client.Activate(ctx, actReqID, effectiveExpected, true)
 	if err != nil {
 		return "", fmt.Errorf("activate host agent: %w", err)
 	}
@@ -206,6 +222,11 @@ func (l *ControlLifecycle) Bootstrap(ctx context.Context) (string, error) {
 		actResp.State != "ACTIVE" ||
 		!canonicalPositiveDecimal(actResp.FencingEpoch) {
 		return "", fmt.Errorf("HOST_AGENT_BACKEND_RESPONSE_INVALID: unexpected activate state %q epoch %q", actResp.State, actResp.FencingEpoch)
+	}
+	if l.journal != nil {
+		if err := l.journal.RecordActivatedEpoch(ctx, actResp.FencingEpoch); err != nil {
+			return "", fmt.Errorf("persist activated fencing epoch: %w", err)
+		}
 	}
 
 	l.mu.Lock()
@@ -324,7 +345,21 @@ func NewCancelBuildCommandHandler(store *BuildSessionStore) CancelBuildHandler {
 			return SettlementEvidence{}, err
 		}
 		if !settlement.Found {
-			return SettlementEvidence{}, fmt.Errorf("run not found for attempt %s generation %d (fail closed)", cmd.BuildAttemptID, gen)
+			if store.journal == nil {
+				return SettlementEvidence{}, fmt.Errorf("run not found for attempt %s generation %d (fail closed)", cmd.BuildAttemptID, gen)
+			}
+			jrun, jerr := store.journal.GetTerminalRunByAttempt(ctx, cmd.ExecutionID, cmd.BuildAttemptID, cmd.Generation)
+			if jerr != nil {
+				return SettlementEvidence{}, fmt.Errorf("run not found for attempt %s generation %d (journal fallback failed: %w)", cmd.BuildAttemptID, gen, jerr)
+			}
+			settlement = RunSettlement{
+				Found:       true,
+				RunID:       jrun.RunID,
+				WorkspaceID: jrun.WorkspaceID,
+				Status:      jrun.State,
+				Observed:    jrun.TerminationVerified,
+				DigestHex:   jrun.ResultDigest,
+			}
 		}
 		if !settlement.Observed || !jhlp2Digest.MatchString(settlement.DigestHex) {
 			return SettlementEvidence{}, fmt.Errorf("run %s termination not observed (status=%s)", settlement.RunID, settlement.Status)

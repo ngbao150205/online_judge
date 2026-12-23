@@ -22,8 +22,9 @@ type ReconcileConfig struct {
 }
 
 // ReconcileStartup resolves recoverable local runs/workspaces recorded before a crash
-// and transitions journal reconciliation_ready to 1 ONLY when zero unresolved workspaces,
-// runs, or unreported commands remain.
+// and transitions journal reconciliation_ready to 1 once all workspaces and runs are
+// resolved. Any pending command_entries are returned with err == nil so CommandLoop
+// resumes their ack/settlement immediately after activation without deadlocking.
 func ReconcileStartup(ctx context.Context, j *Journal, cfg ReconcileConfig) (PendingReconciliation, error) {
 	if j == nil {
 		return PendingReconciliation{}, ErrInvalidConfiguration
@@ -102,7 +103,8 @@ func ReconcileStartup(ctx context.Context, j *Journal, cfg ReconcileConfig) (Pen
 		rem, _ := j.ReconciliationPending(ctx)
 		return rem, err
 	}
-	return PendingReconciliation{}, nil
+	rem, _ := j.ReconciliationPending(ctx)
+	return rem, nil
 }
 
 // DescribePending formats a concise summary for startup logs.
