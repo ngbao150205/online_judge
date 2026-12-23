@@ -2,6 +2,7 @@ package hostagent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -69,4 +70,12 @@ func NewBuildRunner(ctx context.Context, cfg BuildRunnerConfig) (*BuildRunner, e
 // RunBuild delegates execution to the underlying ContainerdSandboxRuntime.
 func (r *BuildRunner) RunBuild(ctx context.Context, input build.Input) build.SandboxResult {
 	return r.runtime.RunBuild(ctx, input)
+}
+
+// EnsureContainerAbsent delegates recovery container cleanup and absence verification.
+func (r *BuildRunner) EnsureContainerAbsent(ctx context.Context, containerID string) error {
+	if r == nil || r.runtime == nil {
+		return errors.New("build runner unavailable")
+	}
+	return r.runtime.EnsureContainerAbsent(ctx, containerID)
 }

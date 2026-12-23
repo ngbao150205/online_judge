@@ -104,6 +104,7 @@ type ControlLifecycleConfig struct {
 	HeartbeatInterval    time.Duration
 	CommandPollInterval  time.Duration
 	CommandPollLimit     int
+	Journal              *Journal
 }
 
 // ControlLifecycle manages the active Host Agent incarnation lifecycle.
@@ -115,6 +116,7 @@ type ControlLifecycle struct {
 	heartbeatInterval    time.Duration
 	commandPollInterval  time.Duration
 	commandPollLimit     int
+	journal              *Journal
 
 	mu           sync.RWMutex
 	fencingEpoch string
@@ -153,6 +155,7 @@ func NewControlLifecycle(cfg ControlLifecycleConfig) (*ControlLifecycle, error) 
 		heartbeatInterval:    hbInterval,
 		commandPollInterval:  pollInterval,
 		commandPollLimit:     pollLimit,
+		journal:              cfg.Journal,
 	}, nil
 }
 
@@ -166,6 +169,15 @@ func (l *ControlLifecycle) FencingEpoch() string {
 func (l *ControlLifecycle) Bootstrap(ctx context.Context) (string, error) {
 	if !l.reconciliationReady {
 		return "", errors.New("reconciliationReady must be true to activate host agent")
+	}
+	if l.journal != nil {
+		ready, err := l.journal.ReconciliationReady(ctx)
+		if err != nil {
+			return "", fmt.Errorf("read journal reconciliation readiness: %w", err)
+		}
+		if !ready {
+			return "", fmt.Errorf("%w: journal reconciliationReady is false", ErrReconciliationPending)
+		}
 	}
 	regReqID, err := newSessionUUID()
 	if err != nil {
@@ -219,12 +231,22 @@ func (l *ControlLifecycle) Run(ctx context.Context, handler CancelBuildHandler, 
 	if !canonicalPositiveDecimal(epoch) {
 		return errors.New("control lifecycle not bootstrapped")
 	}
+	initialCursor := "0"
+	if l.journal != nil {
+		c, err := l.journal.LastCommandCursor(ctx)
+		if err != nil {
+			return fmt.Errorf("load journal command cursor: %w", err)
+		}
+		initialCursor = c
+	}
 	loop, err := NewCommandLoop(CommandLoopConfig{
-		Client:       l.client,
-		FencingEpoch: epoch,
-		PollLimit:    l.commandPollLimit,
-		PollInterval: l.commandPollInterval,
-		Handler:      handler,
+		Client:        l.client,
+		FencingEpoch:  epoch,
+		InitialCursor: initialCursor,
+		PollLimit:     l.commandPollLimit,
+		PollInterval:  l.commandPollInterval,
+		Handler:       handler,
+		Journal:       l.journal,
 	})
 	if err != nil {
 		return err
@@ -320,8 +342,9 @@ func NewCancelBuildCommandHandler(store *BuildSessionStore) CancelBuildHandler {
 		}, "\x00")
 		sum := sha256.Sum256([]byte(canonical))
 		return SettlementEvidence{
-			DigestHex: hex.EncodeToString(sum[:]),
-			Reference: "run:" + settlement.RunID,
+			DigestHex:               hex.EncodeToString(sum[:]),
+			Reference:               "run:" + settlement.RunID,
+			ResourceCleanupVerified: store.IsWorkspaceReleased(ctx, settlement.WorkspaceID),
 		}, nil
 	}
 }

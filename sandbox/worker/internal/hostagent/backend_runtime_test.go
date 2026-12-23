@@ -7,7 +7,6 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -253,8 +252,6 @@ func TestBackendAuthFlowAcquireRunAndCancelSettlement(t *testing.T) {
 		t.Fatalf("AcquireWorkspace workspaceId = %s, want %s", gotWS, wsID)
 	}
 
-	// Verify RunBuild refuses launch when ConsumeLaunchGrant fails.
-	backend.consumeErr = errors.New("consume failed")
 	runBody, _ := json.Marshal(RunBuildRequest{
 		APIVersion: 1, RequestID: "c0000000-0000-4000-8000-000000000002", Operation: "RunBuild",
 		WorkerID: "worker-build-1", ExecutionID: execID, BuildJobID: jobID, BuildAttemptID: attID, Generation: "1",
@@ -263,16 +260,21 @@ func TestBackendAuthFlowAcquireRunAndCancelSettlement(t *testing.T) {
 		SourceRelativePath: "main.cpp", SourceSHA256: shaHex,
 		Deadline: time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano),
 	})
-	if _, err := store.RunBuildHandler()(context.Background(), peer, RequestEnvelope{}, runBody); err == nil {
-		t.Fatalf("expected RunBuild to fail closed when ConsumeLaunchGrant fails")
-	}
 
-	// Verify RunBuild refuses launch when grant is not USABLE.
+	// Verify RunBuild refuses launch when grant is not USABLE (no consume attempted -> workspace stays READY).
 	backend.consumeErr = nil
 	backend.issueResp.CurrentUsability = "CONSUMED"
 	if _, err := store.RunBuildHandler()(context.Background(), peer, RequestEnvelope{}, runBody); err == nil {
 		t.Fatalf("expected RunBuild to fail closed when grant is CONSUMED")
 	}
+
+	// Verify definite 4xx ConsumeLaunchGrant rejection fails closed and keeps workspace READY for retry.
+	backend.issueResp.CurrentUsability = "USABLE"
+	backend.consumeErr = &BackendControlError{HTTPStatus: 409, Code: "GRANT_CONSUME_REJECTED"}
+	if _, err := store.RunBuildHandler()(context.Background(), peer, RequestEnvelope{}, runBody); err == nil {
+		t.Fatalf("expected RunBuild to fail closed on 4xx ConsumeLaunchGrant rejection")
+	}
+	backend.consumeErr = nil
 
 	// Allow grant issuance & consumption, run build, then settle via CommandLoop + deterministic replay.
 	backend.issueResp.CurrentUsability = "USABLE"
@@ -331,5 +333,41 @@ func TestBackendAuthFlowAcquireRunAndCancelSettlement(t *testing.T) {
 	}
 	if _, err := deniedStore.AcquireWorkspaceHandler()(context.Background(), peer, RequestEnvelope{}, acqBody); err == nil {
 		t.Fatalf("expected DENIED authorization to reject AcquireWorkspace")
+	}
+
+	// Ambiguous 5xx ConsumeLaunchGrant failure must lock attempt as UNRESOLVED and never relaunch on retry.
+	backend.issueResp.CurrentUsability = "USABLE"
+	backend.consumeErr = &BackendControlError{HTTPStatus: 503, Code: "CONSUME_OUTCOME_UNKNOWN"}
+	ambigStore, err := NewBuildSessionStore(BuildSessionConfig{
+		WorkspaceRoot: t.TempDir(),
+		Runner: fakeJournalRunner{fn: func(_ context.Context, _ build.Input) build.SandboxResult {
+			t.Fatalf("runner must not launch when ConsumeLaunchGrant outcome is ambiguous")
+			return build.SandboxResult{}
+		}},
+		BackendAuth:      backend,
+		FencingEpoch:     lifecycle.FencingEpoch,
+		ResourcePolicyID: "default-v1",
+		PolicyDigest:     policyDigest,
+		Resolve: func(_ context.Context, _ AuthenticatedPeer, _ RequestEnvelope, req RunBuildRequest) (build.Input, error) {
+			return build.Input{ExecutionID: req.ExecutionID, BuildAttemptID: req.BuildAttemptID, Profile: req.ToolchainProfile}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewBuildSessionStore ambiguous: %v", err)
+	}
+	if _, err := ambigStore.AcquireWorkspaceHandler()(context.Background(), peer, RequestEnvelope{}, acqBody); err != nil {
+		t.Fatalf("ambig AcquireWorkspace: %v", err)
+	}
+	if _, err := ambigStore.RunBuildHandler()(context.Background(), peer, RequestEnvelope{}, runBody); err == nil {
+		t.Fatalf("expected error on ambiguous ConsumeLaunchGrant")
+	}
+	backend.consumeErr = nil
+	replayRes, err := ambigStore.RunBuildHandler()(context.Background(), peer, RequestEnvelope{}, runBody)
+	if err != nil {
+		t.Fatalf("retry RunBuild after ambiguous consume should replay UNRESOLVED, got err=%v", err)
+	}
+	replayData, ok := replayRes.Data.(map[string]any)
+	if !ok || replayRes.StatusCode != 200 || replayData["state"] != "UNRESOLVED" || replayData["idempotentReplay"] != true {
+		t.Fatalf("expected idempotent UNRESOLVED replay, got %+v", replayRes)
 	}
 }

@@ -48,14 +48,16 @@ type BuildSessionConfig struct {
 	FencingEpoch     func() string
 	ResourcePolicyID string
 	PolicyDigest     string
+	Journal          *Journal
 }
 
 // RunSettlement describes the observed outcome returned by CancelRunByAttempt.
 type RunSettlement struct {
-	Found     bool
-	RunID     string
-	Status    string
-	DigestHex string
+	Found       bool
+	RunID       string
+	WorkspaceID string
+	Status      string
+	DigestHex   string
 	Observed  bool
 }
 
@@ -198,6 +200,7 @@ type BuildSessionStore struct {
 	fencingEpoch     func() string
 	resourcePolicyID string
 	policyDigest     string
+	journal          *Journal
 
 	mu               sync.Mutex
 	acquiring        map[attemptOwnerKey]struct{}
@@ -241,6 +244,7 @@ func NewBuildSessionStore(cfg BuildSessionConfig) (*BuildSessionStore, error) {
 		fencingEpoch:         cfg.FencingEpoch,
 		resourcePolicyID:     cfg.ResourcePolicyID,
 		policyDigest:         cfg.PolicyDigest,
+		journal:              cfg.Journal,
 		acquiring:            make(map[attemptOwnerKey]struct{}),
 		workspaces:           make(map[string]*workspaceRecord),
 		attemptWorkspace:     make(map[attemptOwnerKey]string),
@@ -414,6 +418,27 @@ func (s *BuildSessionStore) AcquireWorkspaceHandler() OperationHandler {
 			}
 		}
 
+		acquiringJournalWS := JournalWorkspace{
+			WorkspaceID:         wsID,
+			WorkerID:            peer.WorkerID(),
+			ExecutionID:         req.ExecutionID,
+			BuildJobID:          req.BuildJobID,
+			BuildAttemptID:      req.BuildAttemptID,
+			Generation:          req.Generation,
+			WorkerBootID:        req.WorkerBootID,
+			AuthorizationID:     authID,
+			QuotaPolicy:         req.QuotaPolicy,
+			RequestedLimitBytes: req.RequestedLimitBytes,
+			ToolchainPolicy:     req.ToolchainPolicy,
+			State:               WorkspaceStateAcquiring,
+			StateVersion:        1,
+		}
+		if s.journal != nil {
+			if err := s.journal.UpsertWorkspace(ctx, acquiringJournalWS); err != nil {
+				return OperationResult{}, fmt.Errorf("persist acquiring workspace: %w", err)
+			}
+		}
+
 		var (
 			localPath       string
 			daemonPath      string
@@ -423,12 +448,14 @@ func (s *BuildSessionStore) AcquireWorkspaceHandler() OperationHandler {
 		if s.scratchProvider != nil {
 			sw, err := s.scratchProvider.Acquire(ctx, attemptScratchIdentity(owner), peer.UID(), peer.GID(), limitBytes)
 			if err != nil {
+				s.markJournalWorkspaceUnresolved(acquiringJournalWS)
 				return OperationResult{}, fmt.Errorf("acquire scratch workspace: %w", err)
 			}
 			if sw.WorkerPath == "" || sw.Path == "" {
 				relCtx, cancelRel := context.WithTimeout(context.Background(), defaultBackendCallTimeout)
 				_ = s.scratchProvider.Release(relCtx, sw)
 				cancelRel()
+				s.markJournalWorkspaceUnresolved(acquiringJournalWS)
 				return OperationResult{}, fmt.Errorf("scratch provider returned empty path")
 			}
 			swCopy := sw
@@ -470,6 +497,28 @@ func (s *BuildSessionStore) AcquireWorkspaceHandler() OperationHandler {
 				relCtx, cancelRel := context.WithTimeout(context.Background(), defaultBackendCallTimeout)
 				_ = s.scratchProvider.Release(relCtx, *acquiredScratch)
 				cancelRel()
+			}
+		}
+
+		if s.journal != nil {
+			readyWS := acquiringJournalWS
+			readyWS.LocalPath = localPath
+			readyWS.DaemonPath = daemonPath
+			readyWS.WorkerPath = workerPath
+			if acquiredScratch != nil {
+				readyWS.AccessUID = acquiredScratch.AccessUID
+				readyWS.AccessGID = acquiredScratch.AccessGID
+				readyWS.EffectiveLimitBytes = acquiredScratch.EffectiveLimitBytes
+				readyWS.QuotaEnforced = acquiredScratch.QuotaEnforced
+				readyWS.ScratchQgroup = acquiredScratch.QgroupIdentity
+				readyWS.ScratchSubvolumeID = parseSubvolumeIDFromQgroup(acquiredScratch.QgroupIdentity)
+			}
+			readyWS.State = WorkspaceStateReady
+			readyWS.StateVersion = 1
+			if err := s.journal.UpsertWorkspace(ctx, readyWS); err != nil {
+				releaseAcquired()
+				s.markJournalWorkspaceUnresolved(readyWS)
+				return OperationResult{}, fmt.Errorf("persist ready workspace: %w", err)
 			}
 		}
 
@@ -757,23 +806,135 @@ func (s *BuildSessionStore) RunBuildHandler() OperationHandler {
 			done:          make(chan struct{}),
 			cancellations: make(map[string]struct{}),
 		}
+		prevWSState := ws.state
+		prevWSVer := ws.stateVersion
 		ws.state = "BUILDING"
 		ws.stateVersion++
+		wsSnap := snapshotWorkspaceLocked(ws, ws.state, ws.stateVersion)
 		s.runs[runID] = run
 		s.attemptRun[owner] = runID
 		s.mu.Unlock()
 
-		finishPreLaunch := func(callErr error, consumeAttempted, grantConsumed bool) (OperationResult, error) {
-			s.mu.Lock()
-			canceled := len(run.cancellations) > 0 || runCtx.Err() == context.Canceled
-			if !canceled && !grantConsumed {
+		containerID := fmt.Sprintf("build-%s-g%s", req.BuildAttemptID, req.Generation)
+		var lastGrantID string
+		buildRunJournal := JournalRun{
+			RunID:          runID,
+			WorkspaceID:    wsSnap.WorkspaceID,
+			WorkerID:       owner.workerID,
+			ExecutionID:    owner.executionID,
+			BuildAttemptID: owner.buildAttemptID,
+			Generation:     owner.generation,
+			ContainerID:    containerID,
+			State:          RunStatePendingLaunch,
+		}
+		if s.journal != nil {
+			if err := s.journal.UpsertWorkspace(ctx, wsSnap); err != nil {
+				s.mu.Lock()
 				delete(s.runs, runID)
 				delete(s.attemptRun, owner)
 				run.status = "ABORTED"
 				run.cancel = nil
+				ws.state = prevWSState
+				ws.stateVersion = prevWSVer
 				close(run.done)
+				s.mu.Unlock()
+				return OperationResult{}, fmt.Errorf("persist building workspace: %w", err)
+			}
+			if err := s.journal.UpsertRun(ctx, buildRunJournal); err != nil {
+				s.mu.Lock()
+				delete(s.runs, runID)
+				delete(s.attemptRun, owner)
+				run.status = "ABORTED"
+				run.cancel = nil
+				ws.state = prevWSState
+				ws.stateVersion = prevWSVer
+				close(run.done)
+				s.mu.Unlock()
+				s.markJournalWorkspaceUnresolved(wsSnap)
+				return OperationResult{}, fmt.Errorf("persist pending run: %w", err)
+			}
+		}
+
+		finishPreLaunch := func(callErr error, consumeAttempted, grantConsumed bool) (OperationResult, error) {
+			s.mu.Lock()
+			canceled := len(run.cancellations) > 0 || runCtx.Err() == context.Canceled
+			nextWSVer := ws.stateVersion + 1
+			wsUpdateSnap := snapshotWorkspaceLocked(ws, ws.state, nextWSVer)
+			s.mu.Unlock()
+
+			if !canceled && !grantConsumed {
+				var bcErr *BackendControlError
+				definiteReject := errors.As(callErr, &bcErr) && bcErr.HTTPStatus >= 400 && bcErr.HTTPStatus < 500
+				if consumeAttempted && !definiteReject {
+					if s.journal != nil {
+						buildRunJournal.GrantID = lastGrantID
+						buildRunJournal.State = RunStateUnresolved
+						buildRunJournal.TerminationVerified = false
+						buildRunJournal.FailureCode = "CONSUME_OUTCOME_UNKNOWN"
+						wsUpdateSnap.State = WorkspaceStateUnresolved
+						_ = s.journal.UpsertRun(context.Background(), buildRunJournal)
+						_ = s.journal.UpsertWorkspace(context.Background(), wsUpdateSnap)
+					}
+					s.mu.Lock()
+					run.status = "UNRESOLVED"
+					run.result = nil
+					run.cancel = nil
+					ws.state = "UNRESOLVED"
+					ws.stateVersion = nextWSVer
+					close(run.done)
+					s.mu.Unlock()
+					return OperationResult{}, callErr
+				}
+
+				abortRaw, _ := json.Marshal(struct {
+					RunID            string `json:"runId"`
+					Status           string `json:"status"`
+					NotLaunched      bool   `json:"notLaunched"`
+					ConsumeAttempted bool   `json:"consumeAttempted"`
+					GrantConsumed    bool   `json:"grantConsumed"`
+				}{runID, RunStateAborted, true, consumeAttempted, false})
+				abortSum := sha256.Sum256(abortRaw)
+				if s.journal != nil {
+					buildRunJournal.GrantID = lastGrantID
+					buildRunJournal.State = RunStateAborted
+					buildRunJournal.TerminationVerified = true
+					buildRunJournal.ResultDigest = hex.EncodeToString(abortSum[:])
+					buildRunJournal.ArtifactDisposition = "NOT_REQUIRED"
+					buildRunJournal.FailureCode = "PRE_LAUNCH_ABORTED"
+					wsUpdateSnap.State = WorkspaceStateReady
+					if err := s.journal.UpsertRun(context.Background(), buildRunJournal); err != nil {
+						s.markJournalWorkspaceUnresolved(wsUpdateSnap)
+						s.mu.Lock()
+						run.status = "UNRESOLVED"
+						run.result = nil
+						run.cancel = nil
+						ws.state = "UNRESOLVED"
+						ws.stateVersion = nextWSVer
+						close(run.done)
+						s.mu.Unlock()
+						return OperationResult{}, fmt.Errorf("persist aborted run: %w", err)
+					}
+					if err := s.journal.UpsertWorkspace(context.Background(), wsUpdateSnap); err != nil {
+						s.markJournalWorkspaceUnresolved(wsUpdateSnap)
+						s.mu.Lock()
+						run.status = "UNRESOLVED"
+						run.result = nil
+						run.cancel = nil
+						ws.state = "UNRESOLVED"
+						ws.stateVersion = nextWSVer
+						close(run.done)
+						s.mu.Unlock()
+						return OperationResult{}, fmt.Errorf("persist ready workspace: %w", err)
+					}
+				}
+				s.mu.Lock()
+				delete(s.runs, runID)
+				delete(s.attemptRun, owner)
+				run.status = "ABORTED"
+				run.cancel = nil
 				ws.state = "READY"
-				ws.stateVersion++
+				ws.stateVersion = nextWSVer
+				close(run.done)
 				s.mu.Unlock()
 				return OperationResult{}, callErr
 			}
@@ -817,12 +978,46 @@ func (s *BuildSessionStore) RunBuildHandler() OperationHandler {
 				ArtifactDisposition: "NOT_REQUIRED",
 				FailureCode:         failureCode,
 			}
+			if s.journal != nil {
+				buildRunJournal.GrantID = lastGrantID
+				buildRunJournal.State = status
+				buildRunJournal.TerminationVerified = true
+				buildRunJournal.ResultDigest = digest
+				buildRunJournal.ArtifactDisposition = "NOT_REQUIRED"
+				buildRunJournal.FailureCode = failureCode
+				wsUpdateSnap.State = WorkspaceStateResultReady
+				if err := s.journal.UpsertRun(context.Background(), buildRunJournal); err != nil {
+					s.markJournalWorkspaceUnresolved(wsUpdateSnap)
+					s.mu.Lock()
+					run.status = "UNRESOLVED"
+					run.result = nil
+					run.cancel = nil
+					ws.state = "UNRESOLVED"
+					ws.stateVersion = nextWSVer
+					close(run.done)
+					s.mu.Unlock()
+					return OperationResult{}, fmt.Errorf("persist pre-launch run: %w", err)
+				}
+				if err := s.journal.UpsertWorkspace(context.Background(), wsUpdateSnap); err != nil {
+					s.markJournalWorkspaceUnresolved(wsUpdateSnap)
+					s.mu.Lock()
+					run.status = "UNRESOLVED"
+					run.result = nil
+					run.cancel = nil
+					ws.state = "UNRESOLVED"
+					ws.stateVersion = nextWSVer
+					close(run.done)
+					s.mu.Unlock()
+					return OperationResult{}, fmt.Errorf("persist pre-launch workspace: %w", err)
+				}
+			}
+			s.mu.Lock()
 			run.status = status
 			run.result = payload
 			run.cancel = nil
-			close(run.done)
 			ws.state = "RESULT_READY"
-			ws.stateVersion++
+			ws.stateVersion = nextWSVer
+			close(run.done)
 			s.mu.Unlock()
 
 			if !canceled && !errors.Is(callErr, context.DeadlineExceeded) && callErr != nil {
@@ -897,6 +1092,13 @@ func (s *BuildSessionStore) RunBuildHandler() OperationHandler {
 				}
 				return finishPreLaunch(fmt.Errorf("%w: launch grant not usable (%s)", ErrProtocolRequest, code), false, false)
 			}
+			lastGrantID = issueResp.GrantID
+			if s.journal != nil {
+				buildRunJournal.GrantID = lastGrantID
+				if err := s.journal.UpsertRun(grantCtx, buildRunJournal); err != nil {
+					return finishPreLaunch(fmt.Errorf("persist launch grant id: %w", err), false, false)
+				}
+			}
 
 			s.mu.Lock()
 			canceledBeforeConsume := len(run.cancellations) > 0 || runCtx.Err() == context.Canceled
@@ -920,6 +1122,13 @@ func (s *BuildSessionStore) RunBuildHandler() OperationHandler {
 				return finishPreLaunch(err, true, false)
 			}
 			grantConsumed = true
+			if s.journal != nil {
+				buildRunJournal.GrantID = lastGrantID
+				buildRunJournal.State = RunStateGrantConsumed
+				if err := s.journal.UpsertRun(context.Background(), buildRunJournal); err != nil {
+					return finishPreLaunch(fmt.Errorf("persist grant consumed: %w", err), true, true)
+				}
+			}
 		}
 
 		s.mu.Lock()
@@ -933,6 +1142,14 @@ func (s *BuildSessionStore) RunBuildHandler() OperationHandler {
 			return finishPreLaunch(context.DeadlineExceeded, consumeAttempted, grantConsumed)
 		}
 
+		if s.journal != nil {
+			buildRunJournal.GrantID = lastGrantID
+			buildRunJournal.State = RunStateRunning
+			if err := s.journal.UpsertRun(context.Background(), buildRunJournal); err != nil {
+				return finishPreLaunch(fmt.Errorf("persist running state: %w", err), consumeAttempted, grantConsumed)
+			}
+		}
+
 		res := s.runner.RunBuild(runCtx, input)
 		status, failureCode, disposition, digest := classifySandboxResult(runCtx.Err(), res)
 
@@ -944,17 +1161,44 @@ func (s *BuildSessionStore) RunBuildHandler() OperationHandler {
 			FailureCode:         failureCode,
 		}
 
+		nextWSState := "RESULT_READY"
+		if status == "UNRESOLVED" {
+			nextWSState = "UNRESOLVED"
+		}
+		s.mu.Lock()
+		nextWSVer := ws.stateVersion + 1
+		wsDoneSnap := snapshotWorkspaceLocked(ws, nextWSState, nextWSVer)
+		s.mu.Unlock()
+
+		if s.journal != nil {
+			buildRunJournal.GrantID = lastGrantID
+			buildRunJournal.State = status
+			buildRunJournal.TerminationVerified = status != "UNRESOLVED"
+			buildRunJournal.ResultDigest = digest
+			buildRunJournal.ArtifactDisposition = disposition
+			buildRunJournal.FailureCode = failureCode
+			if err := s.journal.UpsertRun(context.Background(), buildRunJournal); err != nil {
+				s.markJournalWorkspaceUnresolved(wsDoneSnap)
+				status = "UNRESOLVED"
+				failureCode = "JOURNAL_PERSIST_FAILED"
+				nextWSState = "UNRESOLVED"
+				payload = nil
+			} else if err := s.journal.UpsertWorkspace(context.Background(), wsDoneSnap); err != nil {
+				s.markJournalWorkspaceUnresolved(wsDoneSnap)
+				status = "UNRESOLVED"
+				failureCode = "JOURNAL_PERSIST_FAILED"
+				nextWSState = "UNRESOLVED"
+				payload = nil
+			}
+		}
+
 		s.mu.Lock()
 		run.status = status
 		run.result = payload
 		run.cancel = nil
+		ws.state = nextWSState
+		ws.stateVersion = nextWSVer
 		close(run.done)
-		if status == "UNRESOLVED" {
-			ws.state = "UNRESOLVED"
-		} else {
-			ws.state = "RESULT_READY"
-		}
-		ws.stateVersion++
 		s.mu.Unlock()
 
 		data := map[string]any{
@@ -1086,6 +1330,7 @@ func (s *BuildSessionStore) CancelRunByAttempt(ctx context.Context, executionID,
 
 	s.mu.Lock()
 	status := target.status
+	wsID := target.workspaceID
 	digest := ""
 	if target.result != nil {
 		digest = target.result.ResultDigest
@@ -1094,11 +1339,12 @@ func (s *BuildSessionStore) CancelRunByAttempt(ctx context.Context, executionID,
 
 	observed := status != "UNRESOLVED" && status != "RUNNING" && digest != ""
 	return RunSettlement{
-		Found:     true,
-		RunID:     runID,
-		Status:    status,
-		DigestHex: digest,
-		Observed:  observed,
+		Found:       true,
+		RunID:       runID,
+		WorkspaceID: wsID,
+		Status:      status,
+		DigestHex:   digest,
+		Observed:    observed,
 	}, nil
 }
 
@@ -1134,23 +1380,68 @@ func (s *BuildSessionStore) ReleaseWorkspaceHandler() OperationHandler {
 			s.mu.Unlock()
 			return OperationResult{}, fmt.Errorf("%w: workspace in use or unresolved", ErrProtocolRequest)
 		}
+		prevState := ws.state
+		prevVer := ws.stateVersion
 		ws.state = "RELEASING"
 		ws.stateVersion++
+		wsSnap := snapshotWorkspaceLocked(ws, ws.state, ws.stateVersion)
 		localPath := ws.localPath
 		scratch := ws.scratch
 		s.mu.Unlock()
 
+		if s.journal != nil {
+			if err := s.journal.UpsertWorkspace(ctx, wsSnap); err != nil {
+				s.mu.Lock()
+				ws.state = prevState
+				ws.stateVersion = prevVer
+				s.mu.Unlock()
+				return OperationResult{}, fmt.Errorf("persist releasing workspace: %w", err)
+			}
+		}
+
+		cleanupRef := "dir:" + wsSnap.WorkspaceID + ":removed"
 		if s.scratchProvider != nil && scratch != nil {
+			if scratch.QgroupIdentity != "" {
+				cleanupRef = "btrfs:" + scratch.QgroupIdentity + ":removed"
+			} else {
+				cleanupRef = "scratch:" + wsSnap.WorkspaceID + ":removed"
+			}
 			if err := s.scratchProvider.Release(ctx, *scratch); err != nil {
+				s.markJournalWorkspaceUnresolved(wsSnap)
+				s.mu.Lock()
+				ws.state = "UNRESOLVED"
+				ws.stateVersion++
+				s.mu.Unlock()
 				return OperationResult{}, fmt.Errorf("release scratch workspace: %w", err)
 			}
 		} else if localPath != "" {
-			safePath, err := s.safeHostWorkspacePath(ws.workspaceID)
+			safePath, err := s.safeHostWorkspacePath(wsSnap.WorkspaceID)
 			if err != nil || safePath != localPath {
+				s.markJournalWorkspaceUnresolved(wsSnap)
+				s.mu.Lock()
+				ws.state = "UNRESOLVED"
+				ws.stateVersion++
+				s.mu.Unlock()
 				return OperationResult{}, fmt.Errorf("%w: unsafe release path", ErrProtocolRequest)
 			}
 			if err := os.RemoveAll(safePath); err != nil {
+				s.markJournalWorkspaceUnresolved(wsSnap)
+				s.mu.Lock()
+				ws.state = "UNRESOLVED"
+				ws.stateVersion++
+				s.mu.Unlock()
 				return OperationResult{}, fmt.Errorf("remove workspace directory: %w", err)
+			}
+		}
+
+		if s.journal != nil {
+			if err := s.journal.MarkWorkspaceReleased(context.Background(), wsSnap.WorkspaceID, cleanupRef); err != nil {
+				s.markJournalWorkspaceUnresolved(wsSnap)
+				s.mu.Lock()
+				ws.state = "UNRESOLVED"
+				ws.stateVersion++
+				s.mu.Unlock()
+				return OperationResult{}, fmt.Errorf("persist released workspace: %w", err)
 			}
 		}
 
@@ -1179,4 +1470,77 @@ func NewSessionBuildHTTPHandler(store *BuildSessionStore) http.Handler {
 		"CancelBuild":       store.CancelBuildHandler(),
 		"ReleaseWorkspace":  store.ReleaseWorkspaceHandler(),
 	})
+}
+
+func snapshotWorkspaceLocked(ws *workspaceRecord, state string, version uint64) JournalWorkspace {
+	out := JournalWorkspace{
+		WorkspaceID:         ws.workspaceID,
+		WorkerID:            ws.owner.workerID,
+		ExecutionID:         ws.owner.executionID,
+		BuildJobID:          ws.buildJobID,
+		BuildAttemptID:      ws.owner.buildAttemptID,
+		Generation:          ws.owner.generation,
+		WorkerBootID:        ws.workerBootID,
+		AuthorizationID:     ws.authorizationID,
+		LocalPath:           ws.localPath,
+		DaemonPath:          ws.daemonPath,
+		WorkerPath:          ws.workerPath,
+		QuotaPolicy:         ws.quotaPolicy,
+		RequestedLimitBytes: ws.requestedLimitBytes,
+		ToolchainPolicy:     ws.toolchainPolicy,
+		State:               state,
+		StateVersion:        version,
+	}
+	if ws.scratch != nil {
+		out.AccessUID = ws.scratch.AccessUID
+		out.AccessGID = ws.scratch.AccessGID
+		out.EffectiveLimitBytes = ws.scratch.EffectiveLimitBytes
+		out.QuotaEnforced = ws.scratch.QuotaEnforced
+		out.ScratchQgroup = ws.scratch.QgroupIdentity
+		out.ScratchSubvolumeID = parseSubvolumeIDFromQgroup(ws.scratch.QgroupIdentity)
+	}
+	return out
+}
+
+func parseSubvolumeIDFromQgroup(qgroup string) uint64 {
+	qgroup = strings.TrimSpace(qgroup)
+	if !strings.HasPrefix(qgroup, "0/") {
+		return 0
+	}
+	id, err := strconv.ParseUint(strings.TrimPrefix(qgroup, "0/"), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return id
+}
+
+func (s *BuildSessionStore) markJournalWorkspaceUnresolved(ws JournalWorkspace) {
+	if s.journal == nil || ws.WorkspaceID == "" {
+		return
+	}
+	ws.State = WorkspaceStateUnresolved
+	if ws.StateVersion == 0 {
+		ws.StateVersion = 1
+	}
+	_ = s.journal.UpsertWorkspace(context.Background(), ws)
+}
+
+// IsWorkspaceReleased reports whether the workspace cleanup is durably verified.
+func (s *BuildSessionStore) IsWorkspaceReleased(ctx context.Context, workspaceID string) bool {
+	workspaceID = strings.TrimSpace(workspaceID)
+	if workspaceID == "" {
+		return false
+	}
+	s.mu.Lock()
+	ws, ok := s.workspaces[workspaceID]
+	memReleased := ok && ws.state == "RELEASED"
+	s.mu.Unlock()
+	if !memReleased {
+		return false
+	}
+	if s.journal != nil {
+		jw, err := s.journal.GetWorkspace(ctx, workspaceID)
+		return err == nil && jw.State == WorkspaceStateReleased && jw.CleanupVerified
+	}
+	return true
 }

@@ -1,0 +1,124 @@
+package hostagent
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"strings"
+
+	"kltn-worker/internal/build"
+)
+
+// ContainerCleaner verifies that a container/task from a previous incarnation
+// has been terminated and deleted. Implementations must fail closed on unknown errors.
+type ContainerCleaner interface {
+	EnsureContainerAbsent(ctx context.Context, containerID string) error
+}
+
+type ReconcileConfig struct {
+	ContainerCleaner ContainerCleaner
+	ScratchProvider  build.ScratchWorkspaceProvider
+}
+
+// ReconcileStartup resolves recoverable local runs/workspaces recorded before a crash
+// and transitions journal reconciliation_ready to 1 ONLY when zero unresolved workspaces,
+// runs, or unreported commands remain.
+func ReconcileStartup(ctx context.Context, j *Journal, cfg ReconcileConfig) (PendingReconciliation, error) {
+	if j == nil {
+		return PendingReconciliation{}, ErrInvalidConfiguration
+	}
+	if err := j.MarkReconciliationNotReady(ctx); err != nil {
+		return PendingReconciliation{}, err
+	}
+
+	pending, err := j.ReconciliationPending(ctx)
+	if err != nil {
+		return PendingReconciliation{}, err
+	}
+
+	for _, run := range pending.Runs {
+		switch {
+		case run.ContainerID == "" && run.State == RunStatePendingLaunch && run.GrantID == "":
+			sum := sha256.Sum256([]byte("recovery-no-launch\x00" + run.RunID))
+			run.State = RunStateAborted
+			run.TerminationVerified = true
+			run.ResultDigest = hex.EncodeToString(sum[:])
+			run.ArtifactDisposition = "NOT_REQUIRED"
+			run.FailureCode = "RECOVERED_NO_LAUNCH"
+			_ = j.UpsertRun(ctx, run)
+		case run.ContainerID != "" && cfg.ContainerCleaner != nil:
+			if err := cfg.ContainerCleaner.EnsureContainerAbsent(ctx, run.ContainerID); err == nil {
+				sum := sha256.Sum256([]byte("recovery-container-absent\x00" + run.RunID + "\x00" + run.ContainerID))
+				run.State = RunStateSystemError
+				run.TerminationVerified = true
+				run.ResultDigest = hex.EncodeToString(sum[:])
+				run.ArtifactDisposition = "NOT_REQUIRED"
+				run.FailureCode = "RECOVERED_AFTER_CRASH"
+				_ = j.UpsertRun(ctx, run)
+			}
+		}
+	}
+
+	pending, err = j.ReconciliationPending(ctx)
+	if err != nil {
+		return PendingReconciliation{}, err
+	}
+	blockedWorkspaces := make(map[string]struct{}, len(pending.Runs))
+	for _, run := range pending.Runs {
+		blockedWorkspaces[run.WorkspaceID] = struct{}{}
+	}
+
+	for _, ws := range pending.Workspaces {
+		if _, blocked := blockedWorkspaces[ws.WorkspaceID]; blocked {
+			continue
+		}
+		if ws.QuotaPolicy == "BTRFS_QGROUP" && cfg.ScratchProvider != nil &&
+			ws.LocalPath != "" && ws.DaemonPath != "" && ws.ScratchQgroup != "" &&
+			ws.QuotaEnforced && ws.EffectiveLimitBytes > 0 {
+			owner := attemptOwnerKey{
+				workerID:       ws.WorkerID,
+				executionID:    ws.ExecutionID,
+				buildAttemptID: ws.BuildAttemptID,
+				generation:     ws.Generation,
+			}
+			sw := build.ScratchWorkspace{
+				Path:                ws.DaemonPath,
+				WorkerPath:          ws.LocalPath,
+				OwnerIdentity:       attemptScratchIdentity(owner),
+				AccessUID:           ws.AccessUID,
+				AccessGID:           ws.AccessGID,
+				QuotaEnforced:       ws.QuotaEnforced,
+				EffectiveLimitBytes: ws.EffectiveLimitBytes,
+				QgroupIdentity:      ws.ScratchQgroup,
+			}
+			if err := cfg.ScratchProvider.Release(ctx, sw); err == nil {
+				_ = j.MarkWorkspaceReleased(ctx, ws.WorkspaceID, "recovery:btrfs:"+ws.ScratchQgroup+":removed")
+			}
+		}
+	}
+
+	if err := j.TryMarkReconciliationReady(ctx); err != nil {
+		rem, _ := j.ReconciliationPending(ctx)
+		return rem, err
+	}
+	return PendingReconciliation{}, nil
+}
+
+// DescribePending formats a concise summary for startup logs.
+func DescribePending(p PendingReconciliation) string {
+	var parts []string
+	if len(p.Workspaces) > 0 {
+		parts = append(parts, fmt.Sprintf("workspaces=%d", len(p.Workspaces)))
+	}
+	if len(p.Runs) > 0 {
+		parts = append(parts, fmt.Sprintf("runs=%d", len(p.Runs)))
+	}
+	if len(p.Commands) > 0 {
+		parts = append(parts, fmt.Sprintf("commands=%d", len(p.Commands)))
+	}
+	if len(parts) == 0 {
+		return "clean"
+	}
+	return strings.Join(parts, ",")
+}

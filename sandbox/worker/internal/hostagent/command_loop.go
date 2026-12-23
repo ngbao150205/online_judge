@@ -24,8 +24,9 @@ type CommandClient interface {
 
 // SettlementEvidence holds the verified local cleanup evidence produced after executing CANCEL_BUILD.
 type SettlementEvidence struct {
-	DigestHex string
-	Reference string
+	DigestHex               string
+	Reference               string
+	ResourceCleanupVerified bool
 }
 
 // CancelBuildHandler stops/fences the local build attempt, cleans resources, and returns settlement evidence.
@@ -39,6 +40,7 @@ type CommandLoopConfig struct {
 	PollLimit     int
 	PollInterval  time.Duration
 	Handler       CancelBuildHandler
+	Journal       *Journal
 }
 
 // CommandLoop polls CANCEL_BUILD commands from the Backend, acknowledges them, invokes the local handler,
@@ -49,6 +51,7 @@ type CommandLoop struct {
 	pollLimit    int
 	pollInterval time.Duration
 	handler      CancelBuildHandler
+	journal      *Journal
 
 	mu     sync.RWMutex
 	cursor string
@@ -86,6 +89,7 @@ func NewCommandLoop(cfg CommandLoopConfig) (*CommandLoop, error) {
 		pollLimit:    limit,
 		pollInterval: interval,
 		handler:      cfg.Handler,
+		journal:      cfg.Journal,
 		cursor:       cursor,
 	}, nil
 }
@@ -96,10 +100,41 @@ func (l *CommandLoop) Cursor() string {
 	return l.cursor
 }
 
-func (l *CommandLoop) setCursor(next string) {
+func (l *CommandLoop) advanceCursor(ctx context.Context, next string) error {
+	next = strings.TrimSpace(next)
+	if !canonicalNonNegativeDecimal(next) {
+		return nil
+	}
+	if l.journal != nil {
+		if _, err := l.journal.AdvanceCommandCursor(ctx, next); err != nil {
+			return fmt.Errorf("advance journal command cursor: %w", err)
+		}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.cursor = next
+	if compareCanonicalDecimal(next, l.cursor) > 0 {
+		l.cursor = next
+	}
+	return nil
+}
+
+func commandToJournal(cmd HostAgentCommand, state string, ev SettlementEvidence, lastErr string) JournalCommand {
+	return JournalCommand{
+		CommandID:               cmd.CommandID,
+		CommandCursor:           cmd.CommandCursor,
+		CommandType:             cmd.CommandType,
+		ExecutionID:             cmd.ExecutionID,
+		BuildJobID:              cmd.BuildJobID,
+		BuildAttemptID:          cmd.BuildAttemptID,
+		Generation:              cmd.Generation,
+		GrantID:                 cmd.GrantID,
+		CancellationID:          cmd.CancellationID,
+		State:                   state,
+		EvidenceDigestHex:       ev.DigestHex,
+		EvidenceReference:       ev.Reference,
+		ResourceCleanupVerified: ev.ResourceCleanupVerified,
+		LastError:               lastErr,
+	}
 }
 
 // RunOnce executes a single poll -> ack -> handle -> settlement-report cycle.
@@ -126,41 +161,108 @@ func (l *CommandLoop) RunOnce(ctx context.Context) (int, error) {
 			}
 			continue
 		}
-		if _, err := l.client.AckCommand(ctx, cmd.CommandID, CommandAckRequest{
-			FencingEpoch: l.fencingEpoch,
-		}); err != nil {
-			wrapped := fmt.Errorf("ack command %s: %w", cmd.CommandID, err)
-			if isFatalBackendControlError(wrapped) {
-				return processed, wrapped
+
+		var (
+			existingCmd JournalCommand
+			hasExisting bool
+		)
+		if l.journal != nil {
+			jc, err := l.journal.GetCommand(ctx, cmd.CommandID)
+			if err == nil {
+				existingCmd = jc
+				hasExisting = true
+			} else if !errors.Is(err, ErrJournalNotFound) {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("read command journal %s: %w", cmd.CommandID, err)
+				}
+				continue
 			}
-			if firstErr == nil {
-				firstErr = wrapped
+		}
+
+		if hasExisting && existingCmd.State == CommandStateSettlementReported {
+			processed++
+			if firstErr == nil && canonicalNonNegativeDecimal(cmd.CommandCursor) {
+				if err := l.advanceCursor(ctx, cmd.CommandCursor); err != nil {
+					firstErr = err
+				}
 			}
 			continue
 		}
 
-		evidence, err := l.handler(ctx, cmd)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = fmt.Errorf("handle CANCEL_BUILD %s: %w", cmd.CommandID, err)
+		var evidence SettlementEvidence
+		if hasExisting && existingCmd.State == CommandStateExecutionDone {
+			evidence = SettlementEvidence{
+				DigestHex:               existingCmd.EvidenceDigestHex,
+				Reference:               existingCmd.EvidenceReference,
+				ResourceCleanupVerified: existingCmd.ResourceCleanupVerified,
 			}
-			continue
-		}
-		digest := strings.TrimSpace(evidence.DigestHex)
-		ref := strings.TrimSpace(evidence.Reference)
-		if digest == "" || ref == "" {
-			if firstErr == nil {
-				firstErr = fmt.Errorf("empty settlement evidence for command %s", cmd.CommandID)
+		} else {
+			if l.journal != nil && !hasExisting {
+				if err := l.journal.RecordCommand(ctx, commandToJournal(cmd, CommandStateReceived, SettlementEvidence{}, "")); err != nil {
+					if firstErr == nil {
+						firstErr = fmt.Errorf("journal RECEIVED %s: %w", cmd.CommandID, err)
+					}
+					continue
+				}
 			}
-			continue
+			if !hasExisting || commandStateRank(existingCmd.State) < commandStateRank(CommandStateAcknowledged) {
+				if _, err := l.client.AckCommand(ctx, cmd.CommandID, CommandAckRequest{
+					FencingEpoch: l.fencingEpoch,
+				}); err != nil {
+					wrapped := fmt.Errorf("ack command %s: %w", cmd.CommandID, err)
+					if isFatalBackendControlError(wrapped) {
+						return processed, wrapped
+					}
+					if firstErr == nil {
+						firstErr = wrapped
+					}
+					continue
+				}
+				if l.journal != nil {
+					if err := l.journal.RecordCommand(ctx, commandToJournal(cmd, CommandStateAcknowledged, SettlementEvidence{}, "")); err != nil {
+						if firstErr == nil {
+							firstErr = fmt.Errorf("journal ACKNOWLEDGED %s: %w", cmd.CommandID, err)
+						}
+						continue
+					}
+				}
+			}
+
+			var err error
+			evidence, err = l.handler(ctx, cmd)
+			if err != nil {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("handle CANCEL_BUILD %s: %w", cmd.CommandID, err)
+				}
+				continue
+			}
+			evidence.DigestHex = strings.TrimSpace(evidence.DigestHex)
+			evidence.Reference = strings.TrimSpace(evidence.Reference)
+			if evidence.DigestHex == "" || evidence.Reference == "" {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("empty settlement evidence for command %s", cmd.CommandID)
+				}
+				continue
+			}
+			if l.journal != nil {
+				if err := l.journal.RecordCommand(ctx, commandToJournal(cmd, CommandStateExecutionDone, evidence, "")); err != nil {
+					if firstErr == nil {
+						firstErr = fmt.Errorf("journal EXECUTION_DONE %s: %w", cmd.CommandID, err)
+					}
+					continue
+				}
+			}
 		}
 
 		if _, err := l.client.ReportCommandSettlement(ctx, cmd.CommandID, CommandSettlementReportRequest{
 			FencingEpoch:      l.fencingEpoch,
-			EvidenceDigestHex: digest,
-			EvidenceReference: ref,
+			EvidenceDigestHex: evidence.DigestHex,
+			EvidenceReference: evidence.Reference,
 		}); err != nil {
 			wrapped := fmt.Errorf("report settlement for command %s: %w", cmd.CommandID, err)
+			if l.journal != nil {
+				_ = l.journal.RecordCommand(ctx, commandToJournal(cmd, CommandStateExecutionDone, evidence, err.Error()))
+			}
 			if isFatalBackendControlError(wrapped) {
 				return processed, wrapped
 			}
@@ -170,14 +272,27 @@ func (l *CommandLoop) RunOnce(ctx context.Context) (int, error) {
 			continue
 		}
 
+		if l.journal != nil {
+			if err := l.journal.RecordCommand(ctx, commandToJournal(cmd, CommandStateSettlementReported, evidence, "")); err != nil {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("journal SETTLEMENT_REPORTED %s: %w", cmd.CommandID, err)
+				}
+				continue
+			}
+		}
+
 		processed++
 		if firstErr == nil && canonicalNonNegativeDecimal(cmd.CommandCursor) {
-			l.setCursor(cmd.CommandCursor)
+			if err := l.advanceCursor(ctx, cmd.CommandCursor); err != nil {
+				firstErr = err
+			}
 		}
 	}
 
 	if firstErr == nil && resp.NextCursor != "" && canonicalNonNegativeDecimal(resp.NextCursor) {
-		l.setCursor(resp.NextCursor)
+		if err := l.advanceCursor(ctx, resp.NextCursor); err != nil {
+			firstErr = err
+		}
 	}
 	return processed, firstErr
 }

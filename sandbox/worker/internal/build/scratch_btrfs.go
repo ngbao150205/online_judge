@@ -179,18 +179,23 @@ func (p *BtrfsScratchWorkspaceProvider) Release(ctx context.Context, workspace S
 	ctx, cancel := context.WithTimeout(ctx, p.commandTimeout())
 	defer cancel()
 	qgroup := wantQgroup
-	if err := p.verifySubvolume(ctx, wantWorker, meta.SubvolumeID); err != nil {
-		return err
-	}
-	if _, err := p.readQgroupLimit(ctx, wantWorker, qgroup); err != nil {
-		return fmt.Errorf("scratch quota no longer verifiable; refusing cleanup: %w", err)
-	}
 	fsRoot, err := p.filesystemRoot()
 	if err != nil {
 		return err
 	}
-	if _, err := p.run(ctx, "subvolume", "delete", "--commit-after", wantWorker); err != nil {
-		return fmt.Errorf("delete owned scratch subvolume: %w", err)
+	_, initialStatErr := os.Lstat(wantWorker)
+	if initialStatErr == nil {
+		if err := p.verifySubvolume(ctx, wantWorker, meta.SubvolumeID); err != nil {
+			return err
+		}
+		if _, err := p.readQgroupLimit(ctx, wantWorker, qgroup); err != nil {
+			return fmt.Errorf("scratch quota no longer verifiable; refusing cleanup: %w", err)
+		}
+		if _, err := p.run(ctx, "subvolume", "delete", "--commit-after", wantWorker); err != nil {
+			return fmt.Errorf("delete owned scratch subvolume: %w", err)
+		}
+	} else if !errors.Is(initialStatErr, os.ErrNotExist) {
+		return fmt.Errorf("stat owned scratch subvolume: %w", initialStatErr)
 	}
 	deadline := time.Now().Add(p.commandTimeout())
 	var lastDestroyErr error

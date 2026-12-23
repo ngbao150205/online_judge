@@ -49,6 +49,7 @@ func main() {
 		backendTimeout       = flag.Duration("backend-timeout", 15*time.Second, "Timeout for Backend Host Agent mTLS requests")
 		heartbeatInterval    = flag.Duration("heartbeat-interval", 10*time.Second, "Interval between Backend Host Agent heartbeats")
 		commandPollInterval  = flag.Duration("command-poll-interval", 2*time.Second, "Interval between Backend CANCEL_BUILD polls")
+		journalPath          = flag.String("journal-path", "", "Path to SQLite journal file in a 0700 directory (required with --backend-url)")
 	)
 	flag.Parse()
 
@@ -130,10 +131,41 @@ func main() {
 		MaxWallTime:          *maxWallTime,
 	}
 
-	var lifecycle *hostagent.ControlLifecycle
+	var journal *hostagent.Journal
+	trimmedJournalPath := strings.TrimSpace(*journalPath)
 	trimmedBackendURL := strings.TrimSpace(*backendURL)
+	if trimmedBackendURL != "" && trimmedJournalPath == "" {
+		log.Fatalf("--backend-url requires --journal-path for durable journal and fail-closed startup reconciliation")
+	}
+	if trimmedJournalPath != "" {
+		journal, err = hostagent.OpenJournal(ctx, hostagent.JournalConfig{
+			Path:               trimmedJournalPath,
+			StableHostIdentity: identity.StableHostIdentity(),
+		})
+		if err != nil {
+			log.Fatalf("open hostagent journal: %v", err)
+		}
+		recCtx, recCancel := context.WithTimeout(ctx, 60*time.Second)
+		pending, recErr := hostagent.ReconcileStartup(recCtx, journal, hostagent.ReconcileConfig{
+			ContainerCleaner: runner,
+			ScratchProvider:  scratchProvider,
+		})
+		recCancel()
+		if recErr != nil {
+			log.Printf("startup reconciliation incomplete (ws=%d runs=%d cmds=%d): %v",
+				len(pending.Workspaces), len(pending.Runs), len(pending.Commands), recErr)
+			if trimmedBackendURL != "" {
+				_ = journal.Close()
+				log.Fatalf("refusing backend activation while startup reconciliation is pending")
+			}
+		}
+		sessionCfg.Journal = journal
+	}
+
+	var lifecycle *hostagent.ControlLifecycle
 	if trimmedBackendURL != "" {
 		if strings.TrimSpace(*permitV2KeysFile) == "" || strings.TrimSpace(*resourcePolicyID) == "" || strings.TrimSpace(*policyDigest) == "" {
+			_ = journal.Close()
 			log.Fatalf("--backend-url requires --permit-v2-keys-file, --resource-policy-id, and --policy-digest")
 		}
 		keys, err := hostagent.LoadPermitV2KeysFile(*permitV2KeysFile)
@@ -154,6 +186,7 @@ func main() {
 			ReconciliationReady:  *reconciliationReady,
 			HeartbeatInterval:    *heartbeatInterval,
 			CommandPollInterval:  *commandPollInterval,
+			Journal:              journal,
 		})
 		if err != nil {
 			log.Fatalf("init control lifecycle: %v", err)
@@ -201,6 +234,11 @@ func main() {
 	cancelRun()
 	if lifecycleDone != nil {
 		<-lifecycleDone
+	}
+	if journal != nil {
+		if closeErr := journal.Close(); closeErr != nil {
+			log.Printf("close journal error: %v", closeErr)
+		}
 	}
 	if serveErr != nil && !errors.Is(serveErr, context.Canceled) {
 		log.Fatalf("host-agent serve failed: %v", serveErr)

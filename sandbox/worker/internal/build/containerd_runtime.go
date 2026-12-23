@@ -75,6 +75,25 @@ type ContainerdClient interface {
 	DeleteContainer(ctx context.Context, containerID string) error
 }
 
+// ContainerAbsentEnsurer is optionally implemented by containerd clients that
+// can stop, delete, and verify absence of a container by ID during recovery.
+type ContainerAbsentEnsurer interface {
+	EnsureContainerAbsent(ctx context.Context, containerID string) error
+}
+
+// EnsureContainerAbsent delegates recovery cleanup to the underlying client.
+// It fails closed when the client does not implement ContainerAbsentEnsurer.
+func (r *ContainerdSandboxRuntime) EnsureContainerAbsent(ctx context.Context, containerID string) error {
+	if r == nil || r.cfg.Client == nil {
+		return errors.New("containerd client unavailable")
+	}
+	ensurer, ok := r.cfg.Client.(ContainerAbsentEnsurer)
+	if !ok {
+		return errors.New("containerd client does not support EnsureContainerAbsent")
+	}
+	return ensurer.EnsureContainerAbsent(ctx, containerID)
+}
+
 // BuildOCISpec constructs a hardened, cgroup-v2 OCI spec for a build attempt.
 func BuildOCISpec(prep RuntimePrepareSpec, input Input, imageRef, workspaceDir string) (OCISpec, error) {
 	if prep.Attempt.BuildAttemptID == "" || prep.Attempt.ExecutionID == "" || prep.Attempt.Generation == 0 {

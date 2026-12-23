@@ -13,6 +13,7 @@ import (
 	"github.com/containerd/containerd"
 	"github.com/containerd/containerd/cio"
 	"github.com/containerd/containerd/containers"
+	"github.com/containerd/containerd/errdefs"
 	"github.com/containerd/containerd/namespaces"
 	"github.com/containerd/containerd/oci"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
@@ -301,6 +302,63 @@ func (c *nativeContainerdClient) DeleteContainer(ctx context.Context, containerI
 		return err
 	}
 	return container.Delete(ctx, containerd.WithSnapshotCleanup)
+}
+
+func (c *nativeContainerdClient) EnsureContainerAbsent(ctx context.Context, containerID string) error {
+	containerID = strings.TrimSpace(containerID)
+	if containerID == "" {
+		return fmt.Errorf("container id is required")
+	}
+	ctx = c.nsCtx(ctx)
+	container, err := c.client.LoadContainer(ctx, containerID)
+	if err != nil {
+		if errdefs.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("load container %s: %w", containerID, err)
+	}
+	task, err := container.Task(ctx, nil)
+	if err == nil {
+		st, stErr := task.Status(ctx)
+		if stErr != nil && !errdefs.IsNotFound(stErr) {
+			return fmt.Errorf("status task %s: %w", containerID, stErr)
+		}
+		if stErr == nil && (st.Status == containerd.Running || st.Status == containerd.Pausing || st.Status == containerd.Paused) {
+			exitCh, waitErr := task.Wait(ctx)
+			if waitErr != nil && !errdefs.IsNotFound(waitErr) {
+				return fmt.Errorf("wait task %s: %w", containerID, waitErr)
+			}
+			if killErr := task.Kill(ctx, syscall.SIGKILL); killErr != nil && !errdefs.IsNotFound(killErr) {
+				cur, curErr := task.Status(ctx)
+				if curErr != nil || cur.Status != containerd.Stopped {
+					return fmt.Errorf("kill task %s: %w", containerID, killErr)
+				}
+			}
+			if exitCh != nil {
+				select {
+				case <-exitCh:
+				case <-ctx.Done():
+					return fmt.Errorf("wait task exit %s: %w", containerID, ctx.Err())
+				}
+			}
+		}
+		if stErr == nil {
+			if _, delTaskErr := task.Delete(ctx, containerd.WithProcessKill); delTaskErr != nil && !errdefs.IsNotFound(delTaskErr) {
+				return fmt.Errorf("delete task %s: %w", containerID, delTaskErr)
+			}
+		}
+	} else if !errdefs.IsNotFound(err) {
+		return fmt.Errorf("load task %s: %w", containerID, err)
+	}
+	if err := container.Delete(ctx, containerd.WithSnapshotCleanup); err != nil && !errdefs.IsNotFound(err) {
+		return fmt.Errorf("delete container %s: %w", containerID, err)
+	}
+	if _, err := c.client.LoadContainer(ctx, containerID); err == nil {
+		return fmt.Errorf("container %s still present after delete", containerID)
+	} else if !errdefs.IsNotFound(err) {
+		return fmt.Errorf("verify container %s removed: %w", containerID, err)
+	}
+	return nil
 }
 
 const maxContainerdOutputBytes = 1 << 20 // 1 MiB per stream
