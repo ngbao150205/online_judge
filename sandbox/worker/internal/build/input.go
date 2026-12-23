@@ -178,7 +178,7 @@ func ValidateBuildInput(raw BackendBuildInput) (Input, error) {
 	if _, err := parseDigest(config.Artifact.RuntimeHash); err != nil {
 		return Input{}, invalidConfiguration("BUILD_RUNTIME_DIGEST_INVALID", err)
 	}
-	if config.Artifact.Platform != "linux/amd64" {
+	if config.Artifact.Platform != "linux/amd64" && config.Artifact.Platform != "linux/arm64" {
 		return Input{}, invalidConfiguration("BUILD_PLATFORM_UNSUPPORTED", nil)
 	}
 

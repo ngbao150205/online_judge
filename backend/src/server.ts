@@ -1,3 +1,4 @@
+import { startBuildDispatcherLoop } from './services/build/build-dispatcher.loop.js';
 import { runMaintenanceWorker } from './workers/maintenance.worker.js';
 import { createApp } from './app.js';
 import { env } from './config/env.js';
@@ -11,6 +12,9 @@ const abort = new AbortController();
 if (env.HOST_AGENT_PERMIT_CRYPTO_ENABLED) loadHostPermitCryptoConfig(env);
 const workerGrpc = await startWorkerGrpcServer();
 const hostAgentPrivate = await startHostAgentPrivateServer();
+const buildDispatcherLoop = process.env.BUILD_DISPATCHER_ENABLED === 'true'
+  ? startBuildDispatcherLoop()
+  : null;
 const server = createApp({ workerGrpcReady: () => workerGrpc.ready }).listen(env.PORT, () => console.info(`[API] Listening on http://localhost:${env.PORT}`));
 let stopping = false;
 const worker = env.RESULT_WORKER_ENABLED ? Promise.all([runResultWorker(abort.signal), runMaintenanceWorker(abort.signal)]) : Promise.resolve();
@@ -26,12 +30,13 @@ async function shutdown(): Promise<void> {
   try {
     const httpStopped = new Promise<void>((resolve, reject) => server.close(error => error && !('code' in error && error.code === 'ERR_SERVER_NOT_RUNNING') ? reject(error) : resolve()));
     const hostAgentStopped = hostAgentPrivate?.close() ?? Promise.resolve();
-    await Promise.all([httpStopped, worker, workerGrpcStopped, hostAgentStopped]);
+const dispatcherStopped = buildDispatcherLoop?.close() ?? Promise.resolve();
+    await Promise.all([httpStopped, worker, workerGrpcStopped, hostAgentStopped, dispatcherStopped]);
     await closeInfrastructure();
     clearTimeout(deadline);
   } catch {
     console.error('[API] Lỗi shutdown'); process.exitCode = 1;
-    try { await workerGrpc.close(); await hostAgentPrivate?.close(); await closeInfrastructure(); clearTimeout(deadline); } catch { /* deadline terminates stuck connections */ }
+    try { await workerGrpc.close(); await hostAgentPrivate?.close(); await buildDispatcherLoop?.close(); await closeInfrastructure(); clearTimeout(deadline); } catch { /* deadline terminates stuck connections */ }
   }
 }
 

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { PrismaClient } from '@prisma/client';
 
@@ -129,6 +130,7 @@ export async function enqueueCancelBuildCommand(
 ): Promise<EnqueueCancelCommandResult> {
   const inserted = await db.$queryRaw<Array<{ commandId: string }>>(Prisma.sql`
     INSERT INTO host_agent_commands (
+      "commandId",
       "hostId",
       "executionId",
       "buildJobId",
@@ -138,19 +140,28 @@ export async function enqueueCancelBuildCommand(
       "commandType",
       "cancellationId",
       "cancellationReason",
-      status
+      status,
+      "deliveryCount",
+      "stateVersion",
+      "createdAt",
+      "updatedAt"
     )
     VALUES (
+      ${randomUUID()}::uuid,
       ${input.hostId},
       ${input.executionId}::uuid,
       ${input.buildJobId}::uuid,
       ${input.buildAttemptId}::uuid,
       ${input.generation},
       ${input.grantId}::uuid,
-      'CANCEL_BUILD',
+      'CANCEL_BUILD'::"HostAgentCommandType",
       ${input.cancellationId},
-      ${input.cancellationReason},
-      'AVAILABLE'
+      ${input.cancellationReason}::"HostAgentCancellationReason",
+      'AVAILABLE'::"HostAgentCommandStatus",
+      0,
+      0,
+      clock_timestamp(),
+      clock_timestamp()
     )
     ON CONFLICT ("hostId", "cancellationId") DO NOTHING
     RETURNING "commandId"::text AS "commandId"
@@ -167,7 +178,7 @@ export async function reclaimExpiredBuildLeases(
   options: ReclaimExpiredLeasesOptions = {},
 ): Promise<ReclaimExpiredLeasesResult> {
   const limit = normalizeLimit(options.limit);
-  const cancellationReason = options.cancellationReason?.trim() || 'LEASE_EXPIRED';
+  const cancellationReason = options.cancellationReason?.trim() || 'RECOVERY';
 
   const candidates = await db.$queryRaw<ExpiredBuildLeaseCandidate[]>(Prisma.sql`
     SELECT ba."buildJobId"::text AS "buildJobId",
@@ -221,11 +232,13 @@ export async function reclaimExpiredBuildLeases(
           if (candidate.grantStatus !== 'CANCEL_REQUESTED') {
             await tx.$queryRaw(Prisma.sql`
               UPDATE host_launch_grants
-              SET status = 'CANCEL_REQUESTED',
-                  "stateVersion" = "stateVersion" + 1
+              SET status = 'CANCEL_REQUESTED'::"HostLaunchGrantStatus",
+                  "cancelRequestedAt" = COALESCE("cancelRequestedAt", clock_timestamp()),
+                  "stateVersion" = "stateVersion" + 1,
+                  "updatedAt" = clock_timestamp()
               WHERE id = ${candidate.grantId}::uuid
-                AND status <> 'SETTLED'
-                AND status <> 'CANCEL_REQUESTED'
+                AND status <> 'SETTLED'::"HostLaunchGrantStatus"
+                AND status <> 'CANCEL_REQUESTED'::"HostLaunchGrantStatus"
             `);
           }
 
