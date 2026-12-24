@@ -4,6 +4,7 @@ import type { PrismaClient } from '@prisma/client';
 import { status } from '@grpc/grpc-js';
 import prisma from '../../config/db.js';
 import { authenticatedCertificate, canonicalWorkerUri, certificateFingerprint, certificateWorkerUri } from '../../grpc/worker-auth.js';
+import type { ArtifactStorageService } from './artifact-storage.service.js';
 import type { ConnectionMetadata } from '../../grpc/worker-types.js';
 import {
   assertCurrentBuildAttempt,
@@ -36,6 +37,7 @@ export type BuildControlSettings = {
   tokenHmacKey?: string;
   tokenKeyVersion: string;
   maxSourceBytes: number;
+  artifactStorage?: ArtifactStorageService;
   db?: Db;
 };
 type Conn = ConnectionMetadata;
@@ -584,13 +586,532 @@ export async function fetchBuildInput(raw: unknown, call: Parameters<typeof auth
         },
       };
       const configBytes = Buffer.from(canonicalJson(config), 'utf8');
-      if (sourceBytes.length + configBytes.length > MAX_GRPC_MESSAGE_BYTES) fail(status.RESOURCE_EXHAUSTED, 'BUILD_INPUT_RESPONSE_TOO_LARGE');
-      return { source: sourceBytes, expectedSha256: expectedDigest, language: parent.language, immutableConfig: configBytes };
+      const artifactUpload = settings.artifactStorage?.isEnabled()
+        ? await settings.artifactStorage.createUploadTargets({
+            objectKey: artifact.objectKey,
+            manifestKey: artifact.manifestKey,
+          })
+        : undefined;
+      const uploadWire = artifactUpload
+        ? {
+            bucket: artifactUpload.bucket,
+            objectKey: artifactUpload.objectKey,
+            manifestKey: artifactUpload.manifestKey,
+            objectPutUrl: artifactUpload.objectPutUrl,
+            manifestPutUrl: artifactUpload.manifestPutUrl,
+            expiresAt: artifactUpload.expiresAt,
+            maxArtifactBytes: String(artifactUpload.maxArtifactBytes),
+            conditionalWrite: artifactUpload.conditionalWrite,
+          }
+        : undefined;
+      const uploadBytes = uploadWire ? Buffer.byteLength(JSON.stringify(uploadWire), 'utf8') : 0;
+      if (sourceBytes.length + configBytes.length + uploadBytes + 1024 > MAX_GRPC_MESSAGE_BYTES) {
+        fail(status.RESOURCE_EXHAUSTED, 'BUILD_INPUT_RESPONSE_TOO_LARGE');
+      }
+      return {
+        source: sourceBytes,
+        expectedSha256: expectedDigest,
+        language: parent.language,
+        immutableConfig: configBytes,
+        ...(uploadWire ? { artifactUpload: uploadWire } : {}),
+      };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   } catch (error) {
     if (error instanceof BuildRpcError) throw error;
     console.error(JSON.stringify({ level: 'error', event: 'build_input_fetch_failed', requestId, code: 'BUILD_INPUT_FETCH_TRANSACTION_FAILED' }));
     fail(status.INTERNAL, 'BUILD_INPUT_FETCH_TRANSACTION_FAILED');
+  }
+}
+
+type BuildResultKind = 'SUCCEEDED' | 'COMPILE_ERROR' | 'TIMEOUT' | 'SYSTEM_ERROR' | 'CONFIGURATION_ERROR';
+type FailureKindDb = 'COMPILE_ERROR' | 'BUILD_TIMEOUT' | 'SYSTEM_ERROR' | 'CONFIGURATION_ERROR';
+
+type ArtifactLockRow = {
+  id: string;
+  executionId: string;
+  buildAttemptId: string;
+  version: number;
+  objectKey: string;
+  manifestKey: string;
+  language: string;
+  platform: string;
+  abiProfile: string;
+  toolchainDigest: string;
+  runtimeDigest: string;
+  lifecycle: string;
+};
+
+type AttemptOutcomeRow = {
+  outcomeEventId: string | null;
+  outcomeDigest: Uint8Array | null;
+};
+
+function optionalCode(value: unknown, name: string, max = 128): string {
+  if (value === undefined || value === null || value === '') return '';
+  const str = text(value, name, max);
+  if (!/^[A-Za-z0-9._:-]+$/.test(str)) fail(status.INVALID_ARGUMENT, `INVALID_${name.toUpperCase()}`);
+  return str;
+}
+
+function optionalPlainText(value: unknown, name: string, max: number): string {
+  if (value === undefined || value === null || value === '') return '';
+  if (typeof value !== 'string' || value.length > max || /\0/.test(value)) {
+    return fail(status.INVALID_ARGUMENT, `INVALID_${name.toUpperCase()}`);
+  }
+  return value;
+}
+
+function optionalString(value: unknown, name: string, max = 256): string {
+  if (value === undefined || value === null || value === '') return '';
+  return text(value, name, max);
+}
+
+function sha256Bytes(value: unknown, name: string): Buffer {
+  if (!Buffer.isBuffer(value) && !(value instanceof Uint8Array)) {
+    return fail(status.INVALID_ARGUMENT, `INVALID_${name.toUpperCase()}`);
+  }
+  const buf = Buffer.from(value);
+  if (buf.length !== 32) return fail(status.INVALID_ARGUMENT, `INVALID_${name.toUpperCase()}`);
+  return buf;
+}
+
+function parseBuildResultStatus(raw: unknown): BuildResultKind {
+  switch (raw) {
+    case 'BUILD_RESULT_SUCCEEDED':
+    case 1:
+      return 'SUCCEEDED';
+    case 'BUILD_RESULT_COMPILE_ERROR':
+    case 2:
+      return 'COMPILE_ERROR';
+    case 'BUILD_RESULT_TIMEOUT':
+    case 3:
+      return 'TIMEOUT';
+    case 'BUILD_RESULT_SYSTEM_ERROR':
+    case 4:
+      return 'SYSTEM_ERROR';
+    case 'BUILD_RESULT_CONFIGURATION_ERROR':
+    case 5:
+      return 'CONFIGURATION_ERROR';
+    default:
+      return fail(status.INVALID_ARGUMENT, 'INVALID_BUILD_RESULT_STATUS');
+  }
+}
+
+function failureMappingForStatus(reported: Exclude<BuildResultKind, 'SUCCEEDED'>, rawCode: string): {
+  attemptOutcome: string;
+  failureKind: FailureKindDb;
+  failureCode: string;
+} {
+  switch (reported) {
+    case 'COMPILE_ERROR':
+      return { attemptOutcome: 'COMPILE_ERROR', failureKind: 'COMPILE_ERROR', failureCode: rawCode || 'COMPILE_ERROR' };
+    case 'TIMEOUT':
+      return { attemptOutcome: 'BUILD_TIMEOUT', failureKind: 'BUILD_TIMEOUT', failureCode: rawCode || 'BUILD_TIMEOUT' };
+    case 'CONFIGURATION_ERROR':
+      return { attemptOutcome: 'CONFIGURATION_ERROR', failureKind: 'CONFIGURATION_ERROR', failureCode: rawCode || 'CONFIGURATION_ERROR' };
+    case 'SYSTEM_ERROR':
+      return { attemptOutcome: 'SYSTEM_ERROR', failureKind: 'SYSTEM_ERROR', failureCode: rawCode || 'SYSTEM_ERROR' };
+  }
+}
+
+function isLeaseBusinessRejection(safeCode: string): boolean {
+  return safeCode.includes('STALE')
+    || safeCode.includes('GENERATION')
+    || safeCode.includes('GATE_CLOSED')
+    || safeCode.includes('DEADLINE')
+    || safeCode.includes('FENCED')
+    || safeCode.includes('EXPIRED')
+    || safeCode.includes('STATE');
+}
+
+function replayDispositionForAttempt(
+  outcomeRow: AttemptOutcomeRow,
+  eventId: string,
+  outcomeDigest: Buffer,
+  artifactLifecycle: string,
+  jobStatus: string,
+): { disposition: 'DUPLICATE' | 'REJECTED'; artifactLifecycle: string; buildJobStatus: string; safeErrorCode: string } | null {
+  if (outcomeRow.outcomeEventId === null) return null;
+  if (outcomeRow.outcomeEventId === eventId && sameBytes(outcomeRow.outcomeDigest, outcomeDigest)) {
+    return { disposition: 'DUPLICATE', artifactLifecycle, buildJobStatus: jobStatus, safeErrorCode: '' };
+  }
+  return {
+    disposition: 'REJECTED',
+    artifactLifecycle,
+    buildJobStatus: jobStatus,
+    safeErrorCode: outcomeRow.outcomeEventId === eventId ? 'BUILD_OUTCOME_EVENT_CONFLICT' : 'BUILD_ATTEMPT_ALREADY_REPORTED',
+  };
+}
+
+function assertArtifactBinding(
+  artifact: ArtifactLockRow,
+  reportedStatus: BuildResultKind,
+  input: { artifactId: string; artifactVersion: number; objectKey: string; manifestKey: string },
+): void {
+  const mustMatch = reportedStatus === 'SUCCEEDED';
+  if (mustMatch || input.artifactId !== '') {
+    if (input.artifactId.toLowerCase() !== artifact.id.toLowerCase()) fail(status.PERMISSION_DENIED, 'BUILD_ARTIFACT_ID_MISMATCH');
+  }
+  if (mustMatch || input.artifactVersion !== 0) {
+    if (input.artifactVersion !== artifact.version) fail(status.PERMISSION_DENIED, 'BUILD_ARTIFACT_VERSION_MISMATCH');
+  }
+  if (mustMatch || input.objectKey !== '') {
+    if (input.objectKey !== artifact.objectKey) fail(status.PERMISSION_DENIED, 'BUILD_ARTIFACT_KEY_MISMATCH');
+  }
+  if (mustMatch || input.manifestKey !== '') {
+    if (input.manifestKey !== artifact.manifestKey) fail(status.PERMISSION_DENIED, 'BUILD_ARTIFACT_MANIFEST_KEY_MISMATCH');
+  }
+}
+
+export async function reportBuildResult(
+  raw: unknown,
+  call: Parameters<typeof authenticatedCertificate>[0],
+  settings: BuildControlSettings,
+) {
+  if (!settings.enabled) fail(status.FAILED_PRECONDITION, 'BUILD_CLAIM_DISABLED');
+  if (settings.accepting && !settings.accepting()) fail(status.UNAVAILABLE, 'BACKEND_DRAINING');
+
+  const request = record(raw, 'request');
+  const conn = connection(request.connection);
+  const ref = record(request.attempt, 'attempt');
+  const executionId = uuid(ref.executionId, 'execution_id');
+  const buildJobId = uuid(ref.buildJobId, 'build_job_id');
+  const attemptId = uuid(ref.attemptId, 'attempt_id');
+  const generation = integer(ref.fencingGeneration, 'fencing_generation', 1n);
+  const requestId = correlationId(request.requestId);
+  const eventId = correlationId(request.eventId);
+  const leaseId = text(request.leaseId, 'lease_id', 128);
+  const reportedStatus = parseBuildResultStatus(request.status);
+  const reportedFailureCode = optionalCode(request.failureCode, 'failure_code', 128);
+  optionalPlainText(request.diagnostics, 'diagnostics', 16384);
+  const retryableHint = request.retryableHint === true;
+  const reportedArtifactId = optionalString(request.artifactId, 'artifact_id', 36);
+  const reportedArtifactVersionBig = request.artifactVersion === undefined || request.artifactVersion === null || request.artifactVersion === 0
+    ? 0n
+    : integer(request.artifactVersion, 'artifact_version', 0n);
+  if (reportedArtifactVersionBig > 2_147_483_647n) fail(status.INVALID_ARGUMENT, 'INVALID_ARTIFACT_VERSION');
+  const reportedArtifactVersion = Number(reportedArtifactVersionBig);
+  const reportedObjectKey = optionalString(request.objectKey, 'object_key', 512);
+  const reportedManifestKey = optionalString(request.manifestKey, 'manifest_key', 512);
+  const hostRunId = optionalString(request.hostRunId, 'host_run_id', 128);
+  const hostResultDigest = optionalString(request.hostResultDigest, 'host_result_digest', 256);
+  const hostArtifactDisposition = optionalCode(request.hostArtifactDisposition, 'host_artifact_disposition', 64);
+
+  let reportedSha256: Buffer | undefined;
+  let reportedSizeBytes: bigint | undefined;
+  if (reportedStatus === 'SUCCEEDED') {
+    reportedSha256 = sha256Bytes(request.artifactSha256, 'artifact_sha256');
+    reportedSizeBytes = integer(request.artifactSizeBytes, 'artifact_size_bytes', 1n);
+    if (reportedSizeBytes > BigInt(Number.MAX_SAFE_INTEGER)) {
+      fail(status.INVALID_ARGUMENT, 'INVALID_ARTIFACT_SIZE_BYTES');
+    }
+  } else if (request.artifactSizeBytes !== undefined && request.artifactSizeBytes !== null && String(request.artifactSizeBytes) !== '0') {
+    reportedSizeBytes = integer(request.artifactSizeBytes, 'artifact_size_bytes', 0n);
+  }
+
+  const outcomeDigest = digest(canonicalJson({
+    executionId,
+    buildJobId,
+    attemptId,
+    generation: generation.toString(),
+    eventId,
+    status: reportedStatus,
+    failureCode: reportedFailureCode,
+    retryableHint,
+    artifactId: reportedArtifactId.toLowerCase(),
+    artifactVersion: reportedArtifactVersion,
+    objectKey: reportedObjectKey,
+    manifestKey: reportedManifestKey,
+    artifactSha256Hex: reportedSha256 ? reportedSha256.toString('hex') : '',
+    artifactSizeBytes: reportedSizeBytes !== undefined ? reportedSizeBytes.toString() : '',
+    hostRunId,
+    hostResultDigest,
+    hostArtifactDisposition,
+  }));
+
+  const peer = authenticatedCertificate(call);
+  const db = settings.db ?? prisma;
+
+  const preflight = await db.$transaction(async tx => {
+    await authWorker(tx, peer, conn, settings);
+    const rows = await loadClaimRows(tx, { executionId, buildJobId, attemptId });
+    const { parent, job, attempt } = rows;
+    if (parent.id !== executionId || job.id !== buildJobId || job.executionId !== executionId
+      || attempt.id !== attemptId || attempt.buildJobId !== buildJobId || attempt.generation !== generation) {
+      fail(status.FAILED_PRECONDITION, 'STALE_BUILD_ATTEMPT');
+    }
+    if (attempt.workerId !== conn.workerId || attempt.workerBootId !== conn.bootId || attempt.leaseId !== leaseId) {
+      fail(status.PERMISSION_DENIED, 'BUILD_LEASE_IDENTITY_MISMATCH');
+    }
+    assertToken(settings, attempt, request.leaseToken);
+
+    const outcomeRows = await tx.$queryRaw<AttemptOutcomeRow[]>(Prisma.sql`
+      SELECT "outcomeEventId", "outcomeDigest"
+      FROM "build_attempts"
+      WHERE id = ${attempt.id}::uuid
+    `);
+    const outcomeRow = outcomeRows[0];
+    if (!outcomeRow) fail(status.NOT_FOUND, 'BUILD_ATTEMPT_NOT_FOUND');
+
+    const artifactRows = await tx.$queryRaw<ArtifactLockRow[]>(Prisma.sql`
+      SELECT id::text AS id, "executionId"::text AS "executionId", "buildAttemptId"::text AS "buildAttemptId",
+             version, "objectKey", "manifestKey", language, platform, "abiProfile",
+             "toolchainDigest", "runtimeDigest", lifecycle::text AS lifecycle
+      FROM "execution_artifacts"
+      WHERE "buildAttemptId" = ${attempt.id}::uuid
+        AND "executionId" = ${executionId}::uuid
+      FOR SHARE
+    `);
+    const artifact = artifactRows[0];
+    if (!artifact) fail(status.FAILED_PRECONDITION, 'BUILD_ARTIFACT_SNAPSHOT_MISSING');
+
+    const replay = replayDispositionForAttempt(outcomeRow, eventId, outcomeDigest, artifact.lifecycle, job.status);
+    if (replay) return { mode: 'DONE' as const, response: replay };
+
+    try {
+      await validateLockedBuildLease(tx, settings, rows, {
+        workerId: conn.workerId, workerBootId: conn.bootId, generation, leaseId, token: request.leaseToken,
+      });
+    } catch (error) {
+      if (error instanceof BuildRpcError && isLeaseBusinessRejection(error.safeCode)) {
+        return {
+          mode: 'DONE' as const,
+          response: {
+            disposition: error.safeCode.includes('STALE') || error.safeCode.includes('GENERATION') ? 'STALE_EPOCH' : 'REJECTED',
+            artifactLifecycle: artifact.lifecycle,
+            buildJobStatus: job.status,
+            safeErrorCode: error.safeCode,
+          },
+        };
+      }
+      throw error;
+    }
+
+    assertArtifactBinding(artifact, reportedStatus, {
+      artifactId: reportedArtifactId,
+      artifactVersion: reportedArtifactVersion,
+      objectKey: reportedObjectKey,
+      manifestKey: reportedManifestKey,
+    });
+
+    if (artifact.lifecycle !== 'BUILDING') {
+      return {
+        mode: 'DONE' as const,
+        response: {
+          disposition: 'REJECTED' as const,
+          artifactLifecycle: artifact.lifecycle,
+          buildJobStatus: job.status,
+          safeErrorCode: 'BUILD_ARTIFACT_NOT_BUILDING',
+        },
+      };
+    }
+
+    return {
+      mode: 'PROCEED' as const,
+      expectedArtifact: {
+        executionId,
+        buildJobId,
+        buildAttemptId: artifact.buildAttemptId,
+        fencingGeneration: generation.toString(),
+        artifactId: artifact.id,
+        artifactVersion: artifact.version,
+        objectKey: artifact.objectKey,
+        manifestKey: artifact.manifestKey,
+        language: artifact.language,
+        platform: artifact.platform,
+        abiProfile: artifact.abiProfile,
+        toolchainDigest: artifact.toolchainDigest,
+        runtimeDigest: artifact.runtimeDigest,
+        ...(reportedSha256 ? { reportedChecksumHex: reportedSha256.toString('hex') } : {}),
+        ...(reportedSizeBytes !== undefined ? { reportedSizeBytes: Number(reportedSizeBytes) } : {}),
+        expectedCompletionEventId: eventId,
+      },
+    };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+
+  if (preflight.mode === 'DONE') return preflight.response;
+
+  let verification: Awaited<ReturnType<ArtifactStorageService['verifyUploadedArtifact']>> | undefined;
+  if (reportedStatus === 'SUCCEEDED') {
+    const artifactStorage = settings.artifactStorage;
+    if (!artifactStorage || !artifactStorage.isEnabled()) {
+      return fail(status.FAILED_PRECONDITION, 'ARTIFACT_STORAGE_DISABLED');
+    }
+    try {
+      verification = await artifactStorage.verifyUploadedArtifact(preflight.expectedArtifact);
+    } catch {
+      console.error(JSON.stringify({ level: 'error', event: 'artifact_verify_unavailable', requestId, attemptId }));
+      fail(status.UNAVAILABLE, 'ARTIFACT_STORAGE_UNAVAILABLE');
+    }
+  }
+
+  try {
+    const committed = await db.$transaction(async tx => {
+      await authWorker(tx, peer, conn, settings);
+      const rows = await loadClaimRows(tx, { executionId, buildJobId, attemptId });
+      const { parent, job, attempt } = rows;
+      if (parent.id !== executionId || job.id !== buildJobId || job.executionId !== executionId
+        || attempt.id !== attemptId || attempt.buildJobId !== buildJobId || attempt.generation !== generation) {
+        return { disposition: 'STALE_EPOCH' as const, artifactLifecycle: '', buildJobStatus: job.status, safeErrorCode: 'STALE_BUILD_ATTEMPT' };
+      }
+      if (attempt.workerId !== conn.workerId || attempt.workerBootId !== conn.bootId || attempt.leaseId !== leaseId) {
+        fail(status.PERMISSION_DENIED, 'BUILD_LEASE_IDENTITY_MISMATCH');
+      }
+      assertToken(settings, attempt, request.leaseToken);
+
+      const outcomeRows = await tx.$queryRaw<AttemptOutcomeRow[]>(Prisma.sql`
+        SELECT "outcomeEventId", "outcomeDigest"
+        FROM "build_attempts"
+        WHERE id = ${attempt.id}::uuid
+      `);
+      const outcomeRow = outcomeRows[0];
+      if (!outcomeRow) fail(status.NOT_FOUND, 'BUILD_ATTEMPT_NOT_FOUND');
+
+      const artifactRows = await tx.$queryRaw<ArtifactLockRow[]>(Prisma.sql`
+        SELECT id::text AS id, "executionId"::text AS "executionId", "buildAttemptId"::text AS "buildAttemptId",
+               version, "objectKey", "manifestKey", language, platform, "abiProfile",
+               "toolchainDigest", "runtimeDigest", lifecycle::text AS lifecycle
+        FROM "execution_artifacts"
+        WHERE "buildAttemptId" = ${attempt.id}::uuid
+          AND "executionId" = ${executionId}::uuid
+        FOR UPDATE
+      `);
+      const artifact = artifactRows[0];
+      if (!artifact) fail(status.FAILED_PRECONDITION, 'BUILD_ARTIFACT_SNAPSHOT_MISSING');
+
+      const replay = replayDispositionForAttempt(outcomeRow, eventId, outcomeDigest, artifact.lifecycle, job.status);
+      if (replay) return replay;
+
+      try {
+        await validateLockedBuildLease(tx, settings, rows, {
+          workerId: conn.workerId, workerBootId: conn.bootId, generation, leaseId, token: request.leaseToken,
+        });
+      } catch (error) {
+        if (error instanceof BuildRpcError && isLeaseBusinessRejection(error.safeCode)) {
+          return {
+            disposition: error.safeCode.includes('STALE') || error.safeCode.includes('GENERATION') ? 'STALE_EPOCH' as const : 'REJECTED' as const,
+            artifactLifecycle: artifact.lifecycle,
+            buildJobStatus: job.status,
+            safeErrorCode: error.safeCode,
+          };
+        }
+        throw error;
+      }
+
+      if (artifact.lifecycle !== 'BUILDING') {
+        return {
+          disposition: 'REJECTED' as const,
+          artifactLifecycle: artifact.lifecycle,
+          buildJobStatus: job.status,
+          safeErrorCode: 'BUILD_ARTIFACT_NOT_BUILDING',
+        };
+      }
+
+      const clock = await tx.$queryRaw<Array<{ now: Date }>>(Prisma.sql`SELECT clock_timestamp() AS now`);
+      const now = clock[0]!.now;
+
+      if (reportedStatus === 'SUCCEEDED' && verification?.ok) {
+        const updatedArtifacts = await tx.$executeRaw(Prisma.sql`
+          UPDATE "execution_artifacts"
+          SET lifecycle = 'READY'::"ArtifactLifecycle",
+              "sizeBytes" = ${BigInt(verification.sizeBytes)},
+              "checksumSha256" = ${verification.checksumSha256},
+              "readyAt" = ${now},
+              "quarantineCause" = NULL,
+              "versionGuard" = "versionGuard" + 1
+          WHERE id = ${artifact.id}::uuid
+            AND lifecycle = 'BUILDING'::"ArtifactLifecycle"
+        `);
+        if (updatedArtifacts !== 1) fail(status.ABORTED, 'BUILD_ARTIFACT_STATE_CHANGED');
+
+        await tx.$executeRaw(Prisma.sql`
+          UPDATE "build_attempts"
+          SET outcome = 'SUCCEEDED',
+              "outcomeEventId" = ${eventId},
+              "outcomeDigest" = ${outcomeDigest},
+              "completedAt" = ${now},
+              version = version + 1
+          WHERE id = ${attempt.id}::uuid
+            AND "outcomeEventId" IS NULL
+        `);
+
+        await tx.$executeRaw(Prisma.sql`
+          UPDATE "build_jobs"
+          SET status = 'SUCCEEDED'::"BuildJobStatus",
+              "selectedArtifactId" = ${artifact.id}::uuid,
+              "failureKind" = NULL,
+              "failureCode" = NULL,
+              "completedAt" = ${now},
+              version = version + 1
+          WHERE id = ${job.id}::uuid
+            AND "currentAttemptId" = ${attempt.id}::uuid
+            AND "currentGeneration" = ${generation}
+        `);
+
+        return { disposition: 'ACCEPTED' as const, artifactLifecycle: 'READY', buildJobStatus: 'SUCCEEDED', safeErrorCode: '' };
+      }
+
+      const failure = reportedStatus === 'SUCCEEDED'
+        ? {
+            attemptOutcome: 'SYSTEM_ERROR',
+            failureKind: 'SYSTEM_ERROR' as FailureKindDb,
+            failureCode: verification && !verification.ok ? verification.code : 'ARTIFACT_INTEGRITY_ERROR',
+          }
+        : failureMappingForStatus(reportedStatus, reportedFailureCode);
+
+      await tx.$executeRaw(Prisma.sql`
+        UPDATE "execution_artifacts"
+        SET lifecycle = 'FAILED'::"ArtifactLifecycle",
+            "quarantineCause" = ${failure.failureCode},
+            "versionGuard" = "versionGuard" + 1
+        WHERE id = ${artifact.id}::uuid
+          AND lifecycle = 'BUILDING'::"ArtifactLifecycle"
+      `);
+
+      await tx.$executeRaw(Prisma.sql`
+        UPDATE "build_attempts"
+        SET outcome = ${failure.attemptOutcome},
+            "outcomeEventId" = ${eventId},
+            "outcomeDigest" = ${outcomeDigest},
+            "completedAt" = ${now},
+            version = version + 1
+        WHERE id = ${attempt.id}::uuid
+          AND "outcomeEventId" IS NULL
+      `);
+
+      await tx.$executeRaw(Prisma.sql`
+        UPDATE "build_jobs"
+        SET status = 'FAILED'::"BuildJobStatus",
+            "failureKind" = ${failure.failureKind}::"BuildFailureKind",
+            "failureCode" = ${failure.failureCode},
+            "completedAt" = ${now},
+            version = version + 1
+        WHERE id = ${job.id}::uuid
+          AND "currentAttemptId" = ${attempt.id}::uuid
+          AND "currentGeneration" = ${generation}
+      `);
+
+      return { disposition: 'ACCEPTED' as const, artifactLifecycle: 'FAILED', buildJobStatus: 'FAILED', safeErrorCode: failure.failureCode };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+
+    console.log(JSON.stringify({
+      level: 'info',
+      event: 'build_result_reported',
+      requestId,
+      eventId,
+      attemptId,
+      disposition: committed.disposition,
+      artifactLifecycle: committed.artifactLifecycle,
+      buildJobStatus: committed.buildJobStatus,
+      safeErrorCode: committed.safeErrorCode,
+      hostRunId,
+      hostArtifactDisposition,
+    }));
+    return committed;
+  } catch (error) {
+    if (error instanceof BuildRpcError) throw error;
+    console.error(JSON.stringify({ level: 'error', event: 'build_result_report_failed', requestId, attemptId }));
+    fail(status.INTERNAL, 'BUILD_RESULT_REPORT_TRANSACTION_FAILED');
   }
 }
 

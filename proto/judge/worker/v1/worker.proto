@@ -15,6 +15,7 @@ service WorkerGateway {
   rpc ClaimBuildAttempt(BuildClaimRequest) returns (ClaimResponse);
   rpc RenewBuildLease(RenewLeaseRequest) returns (LeaseResponse);
   rpc FetchBuildInput(BuildInputRequest) returns (BuildInputResponse);
+  rpc ReportBuildResult(ReportBuildResultRequest) returns (ReportBuildResultResponse);
   rpc ClaimInteractiveSession(InteractiveClaimRequest) returns (ClaimResponse);
   rpc RenewInteractiveLease(RenewLeaseRequest) returns (LeaseResponse);
 }
@@ -27,6 +28,14 @@ enum WorkerPool { POOL_UNSPECIFIED = 0; BUILD = 1; INTERACTIVE = 2; CHECKER = 3;
 enum WorkerStatus { WORKER_STATUS_UNSPECIFIED = 0; ACTIVE = 1; DRAINING = 2; OFFLINE = 3; DISABLED = 4; }
 enum ClaimDisposition { CLAIM_UNSPECIFIED = 0; CLAIMED = 1; ALREADY_CLAIMED = 2; STALE = 3; GATE_CLOSED = 4; NO_CAPACITY = 5; CONFLICT = 6; }
 enum MessageDisposition { MESSAGE_UNSPECIFIED = 0; ACCEPTED = 1; DUPLICATE = 2; REJECTED = 3; STALE_EPOCH = 4; }
+enum BuildResultStatus {
+  BUILD_RESULT_UNSPECIFIED = 0;
+  BUILD_RESULT_SUCCEEDED = 1;
+  BUILD_RESULT_COMPILE_ERROR = 2;
+  BUILD_RESULT_TIMEOUT = 3;
+  BUILD_RESULT_SYSTEM_ERROR = 4;
+  BUILD_RESULT_CONFIGURATION_ERROR = 5;
+}
 
 message ConnectionMetadata {
   string worker_id = 1;
@@ -143,6 +152,49 @@ message BuildInputRequest {
   // Added for attempt-scoped authorization; never log or persist the raw token.
   string lease_token = 6;
 }
-message BuildInputResponse { bytes source = 1; bytes expected_sha256 = 2; string language = 3; bytes immutable_config = 4; }
+message ArtifactUploadTarget {
+  string bucket = 1;
+  string object_key = 2;
+  string manifest_key = 3;
+  string object_put_url = 4;
+  string manifest_put_url = 5;
+  string expires_at = 6;
+  uint64 max_artifact_bytes = 7;
+  bool conditional_write = 8;
+}
+message BuildInputResponse {
+  bytes source = 1;
+  bytes expected_sha256 = 2;
+  string language = 3;
+  bytes immutable_config = 4;
+  ArtifactUploadTarget artifact_upload = 5;
+}
+message ReportBuildResultRequest {
+  ConnectionMetadata connection = 1;
+  AttemptRef attempt = 2;
+  string request_id = 3;
+  string event_id = 4;
+  string lease_id = 5;
+  string lease_token = 6;
+  BuildResultStatus status = 7;
+  string failure_code = 8;
+  string diagnostics = 9;
+  bool retryable_hint = 10;
+  string artifact_id = 11;
+  uint32 artifact_version = 12;
+  string object_key = 13;
+  string manifest_key = 14;
+  bytes artifact_sha256 = 15;
+  uint64 artifact_size_bytes = 16;
+  string host_run_id = 17;
+  string host_result_digest = 18;
+  string host_artifact_disposition = 19;
+}
+message ReportBuildResultResponse {
+  MessageDisposition disposition = 1;
+  string artifact_lifecycle = 2;
+  string build_job_status = 3;
+  string safe_error_code = 4;
+}
 message RouteCommandRequest { string request_id = 1; string worker_id = 2; ConnectionMetadata connection = 3; bytes command = 4; }
 message RouteCommandResponse { MessageDisposition disposition = 1; string safe_error_code = 2; }

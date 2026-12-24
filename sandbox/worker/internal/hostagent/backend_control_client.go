@@ -525,3 +525,53 @@ func (c *BackendControlClient) ReportCommandSettlement(ctx context.Context, comm
 	}
 	return response, nil
 }
+
+type LaunchGrantSettlementRequest struct {
+	FencingEpoch      string
+	EvidenceDigestHex string
+	EvidenceReference string
+	ReleaseReason     string
+}
+
+type LaunchGrantSettlementResponse struct {
+	Replayed             bool   `json:"replayed"`
+	GrantID              string `json:"grantId"`
+	Status               string `json:"status"`
+	SettlementEvidenceID string `json:"settlementEvidenceId"`
+	StateVersion         string `json:"stateVersion"`
+}
+
+func (c *BackendControlClient) SettleLaunchGrant(ctx context.Context, grantID string, request LaunchGrantSettlementRequest) (LaunchGrantSettlementResponse, error) {
+	var response LaunchGrantSettlementResponse
+	if !jhlp2UUIDPattern.MatchString(grantID) || !canonicalPositiveDecimal(request.FencingEpoch) ||
+		!jhlp2Digest.MatchString(request.EvidenceDigestHex) || !jhlp2Opaque.MatchString(request.EvidenceReference) {
+		return response, ErrProtocolRequest
+	}
+	switch request.ReleaseReason {
+	case "BUILD_COMPLETE", "BUILD_FAILED", "CANCELLED", "RECOVERY":
+	default:
+		return response, ErrProtocolRequest
+	}
+	body := struct {
+		AgentInstanceID   string `json:"agentInstanceId"`
+		HostBootID        string `json:"hostBootId"`
+		FencingEpoch      string `json:"fencingEpoch"`
+		EvidenceDigestHex string `json:"evidenceDigestHex"`
+		EvidenceReference string `json:"evidenceReference"`
+		ReleaseReason     string `json:"releaseReason"`
+	}{
+		c.identity.InstanceIdentity(),
+		c.identity.BootIdentity(),
+		request.FencingEpoch,
+		request.EvidenceDigestHex,
+		request.EvidenceReference,
+		request.ReleaseReason,
+	}
+	if err := c.post(ctx, "/internal/host-agent/v1/launch-grants/"+grantID+"/settle", body, &response); err != nil {
+		return response, err
+	}
+	if response.GrantID != grantID || response.Status != "SETTLED" {
+		return LaunchGrantSettlementResponse{}, fmt.Errorf("HOST_AGENT_BACKEND_SETTLEMENT_INVALID")
+	}
+	return response, nil
+}

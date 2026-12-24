@@ -24,6 +24,7 @@ const (
 	WorkerGateway_ClaimBuildAttempt_FullMethodName       = "/judge.worker.v1.WorkerGateway/ClaimBuildAttempt"
 	WorkerGateway_RenewBuildLease_FullMethodName         = "/judge.worker.v1.WorkerGateway/RenewBuildLease"
 	WorkerGateway_FetchBuildInput_FullMethodName         = "/judge.worker.v1.WorkerGateway/FetchBuildInput"
+	WorkerGateway_ReportBuildResult_FullMethodName       = "/judge.worker.v1.WorkerGateway/ReportBuildResult"
 	WorkerGateway_ClaimInteractiveSession_FullMethodName = "/judge.worker.v1.WorkerGateway/ClaimInteractiveSession"
 	WorkerGateway_RenewInteractiveLease_FullMethodName   = "/judge.worker.v1.WorkerGateway/RenewInteractiveLease"
 )
@@ -43,6 +44,7 @@ type WorkerGatewayClient interface {
 	ClaimBuildAttempt(ctx context.Context, in *BuildClaimRequest, opts ...grpc.CallOption) (*ClaimResponse, error)
 	RenewBuildLease(ctx context.Context, in *RenewLeaseRequest, opts ...grpc.CallOption) (*LeaseResponse, error)
 	FetchBuildInput(ctx context.Context, in *BuildInputRequest, opts ...grpc.CallOption) (*BuildInputResponse, error)
+	ReportBuildResult(ctx context.Context, in *ReportBuildResultRequest, opts ...grpc.CallOption) (*ReportBuildResultResponse, error)
 	ClaimInteractiveSession(ctx context.Context, in *InteractiveClaimRequest, opts ...grpc.CallOption) (*ClaimResponse, error)
 	RenewInteractiveLease(ctx context.Context, in *RenewLeaseRequest, opts ...grpc.CallOption) (*LeaseResponse, error)
 }
@@ -111,6 +113,16 @@ func (c *workerGatewayClient) FetchBuildInput(ctx context.Context, in *BuildInpu
 	return out, nil
 }
 
+func (c *workerGatewayClient) ReportBuildResult(ctx context.Context, in *ReportBuildResultRequest, opts ...grpc.CallOption) (*ReportBuildResultResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReportBuildResultResponse)
+	err := c.cc.Invoke(ctx, WorkerGateway_ReportBuildResult_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *workerGatewayClient) ClaimInteractiveSession(ctx context.Context, in *InteractiveClaimRequest, opts ...grpc.CallOption) (*ClaimResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ClaimResponse)
@@ -146,6 +158,7 @@ type WorkerGatewayServer interface {
 	ClaimBuildAttempt(context.Context, *BuildClaimRequest) (*ClaimResponse, error)
 	RenewBuildLease(context.Context, *RenewLeaseRequest) (*LeaseResponse, error)
 	FetchBuildInput(context.Context, *BuildInputRequest) (*BuildInputResponse, error)
+	ReportBuildResult(context.Context, *ReportBuildResultRequest) (*ReportBuildResultResponse, error)
 	ClaimInteractiveSession(context.Context, *InteractiveClaimRequest) (*ClaimResponse, error)
 	RenewInteractiveLease(context.Context, *RenewLeaseRequest) (*LeaseResponse, error)
 	mustEmbedUnimplementedWorkerGatewayServer()
@@ -172,6 +185,9 @@ func (UnimplementedWorkerGatewayServer) RenewBuildLease(context.Context, *RenewL
 }
 func (UnimplementedWorkerGatewayServer) FetchBuildInput(context.Context, *BuildInputRequest) (*BuildInputResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method FetchBuildInput not implemented")
+}
+func (UnimplementedWorkerGatewayServer) ReportBuildResult(context.Context, *ReportBuildResultRequest) (*ReportBuildResultResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ReportBuildResult not implemented")
 }
 func (UnimplementedWorkerGatewayServer) ClaimInteractiveSession(context.Context, *InteractiveClaimRequest) (*ClaimResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ClaimInteractiveSession not implemented")
@@ -268,6 +284,24 @@ func _WorkerGateway_FetchBuildInput_Handler(srv interface{}, ctx context.Context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _WorkerGateway_ReportBuildResult_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReportBuildResultRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkerGatewayServer).ReportBuildResult(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkerGateway_ReportBuildResult_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkerGatewayServer).ReportBuildResult(ctx, req.(*ReportBuildResultRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _WorkerGateway_ClaimInteractiveSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(InteractiveClaimRequest)
 	if err := dec(in); err != nil {
@@ -322,6 +356,10 @@ var WorkerGateway_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "FetchBuildInput",
 			Handler:    _WorkerGateway_FetchBuildInput_Handler,
+		},
+		{
+			MethodName: "ReportBuildResult",
+			Handler:    _WorkerGateway_ReportBuildResult_Handler,
 		},
 		{
 			MethodName: "ClaimInteractiveSession",

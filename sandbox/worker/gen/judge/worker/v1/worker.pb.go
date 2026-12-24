@@ -244,6 +244,64 @@ func (MessageDisposition) EnumDescriptor() ([]byte, []int) {
 	return file_judge_worker_v1_worker_proto_rawDescGZIP(), []int{3}
 }
 
+type BuildResultStatus int32
+
+const (
+	BuildResultStatus_BUILD_RESULT_UNSPECIFIED         BuildResultStatus = 0
+	BuildResultStatus_BUILD_RESULT_SUCCEEDED           BuildResultStatus = 1
+	BuildResultStatus_BUILD_RESULT_COMPILE_ERROR       BuildResultStatus = 2
+	BuildResultStatus_BUILD_RESULT_TIMEOUT             BuildResultStatus = 3
+	BuildResultStatus_BUILD_RESULT_SYSTEM_ERROR        BuildResultStatus = 4
+	BuildResultStatus_BUILD_RESULT_CONFIGURATION_ERROR BuildResultStatus = 5
+)
+
+// Enum value maps for BuildResultStatus.
+var (
+	BuildResultStatus_name = map[int32]string{
+		0: "BUILD_RESULT_UNSPECIFIED",
+		1: "BUILD_RESULT_SUCCEEDED",
+		2: "BUILD_RESULT_COMPILE_ERROR",
+		3: "BUILD_RESULT_TIMEOUT",
+		4: "BUILD_RESULT_SYSTEM_ERROR",
+		5: "BUILD_RESULT_CONFIGURATION_ERROR",
+	}
+	BuildResultStatus_value = map[string]int32{
+		"BUILD_RESULT_UNSPECIFIED":         0,
+		"BUILD_RESULT_SUCCEEDED":           1,
+		"BUILD_RESULT_COMPILE_ERROR":       2,
+		"BUILD_RESULT_TIMEOUT":             3,
+		"BUILD_RESULT_SYSTEM_ERROR":        4,
+		"BUILD_RESULT_CONFIGURATION_ERROR": 5,
+	}
+)
+
+func (x BuildResultStatus) Enum() *BuildResultStatus {
+	p := new(BuildResultStatus)
+	*p = x
+	return p
+}
+
+func (x BuildResultStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (BuildResultStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_judge_worker_v1_worker_proto_enumTypes[4].Descriptor()
+}
+
+func (BuildResultStatus) Type() protoreflect.EnumType {
+	return &file_judge_worker_v1_worker_proto_enumTypes[4]
+}
+
+func (x BuildResultStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use BuildResultStatus.Descriptor instead.
+func (BuildResultStatus) EnumDescriptor() ([]byte, []int) {
+	return file_judge_worker_v1_worker_proto_rawDescGZIP(), []int{4}
+}
+
 type ConnectionMetadata struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	WorkerId          string                 `protobuf:"bytes,1,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
@@ -1772,19 +1830,120 @@ func (x *BuildInputRequest) GetLeaseToken() string {
 	return ""
 }
 
+type ArtifactUploadTarget struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Bucket           string                 `protobuf:"bytes,1,opt,name=bucket,proto3" json:"bucket,omitempty"`
+	ObjectKey        string                 `protobuf:"bytes,2,opt,name=object_key,json=objectKey,proto3" json:"object_key,omitempty"`
+	ManifestKey      string                 `protobuf:"bytes,3,opt,name=manifest_key,json=manifestKey,proto3" json:"manifest_key,omitempty"`
+	ObjectPutUrl     string                 `protobuf:"bytes,4,opt,name=object_put_url,json=objectPutUrl,proto3" json:"object_put_url,omitempty"`
+	ManifestPutUrl   string                 `protobuf:"bytes,5,opt,name=manifest_put_url,json=manifestPutUrl,proto3" json:"manifest_put_url,omitempty"`
+	ExpiresAt        string                 `protobuf:"bytes,6,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	MaxArtifactBytes uint64                 `protobuf:"varint,7,opt,name=max_artifact_bytes,json=maxArtifactBytes,proto3" json:"max_artifact_bytes,omitempty"`
+	ConditionalWrite bool                   `protobuf:"varint,8,opt,name=conditional_write,json=conditionalWrite,proto3" json:"conditional_write,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *ArtifactUploadTarget) Reset() {
+	*x = ArtifactUploadTarget{}
+	mi := &file_judge_worker_v1_worker_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ArtifactUploadTarget) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ArtifactUploadTarget) ProtoMessage() {}
+
+func (x *ArtifactUploadTarget) ProtoReflect() protoreflect.Message {
+	mi := &file_judge_worker_v1_worker_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ArtifactUploadTarget.ProtoReflect.Descriptor instead.
+func (*ArtifactUploadTarget) Descriptor() ([]byte, []int) {
+	return file_judge_worker_v1_worker_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *ArtifactUploadTarget) GetBucket() string {
+	if x != nil {
+		return x.Bucket
+	}
+	return ""
+}
+
+func (x *ArtifactUploadTarget) GetObjectKey() string {
+	if x != nil {
+		return x.ObjectKey
+	}
+	return ""
+}
+
+func (x *ArtifactUploadTarget) GetManifestKey() string {
+	if x != nil {
+		return x.ManifestKey
+	}
+	return ""
+}
+
+func (x *ArtifactUploadTarget) GetObjectPutUrl() string {
+	if x != nil {
+		return x.ObjectPutUrl
+	}
+	return ""
+}
+
+func (x *ArtifactUploadTarget) GetManifestPutUrl() string {
+	if x != nil {
+		return x.ManifestPutUrl
+	}
+	return ""
+}
+
+func (x *ArtifactUploadTarget) GetExpiresAt() string {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return ""
+}
+
+func (x *ArtifactUploadTarget) GetMaxArtifactBytes() uint64 {
+	if x != nil {
+		return x.MaxArtifactBytes
+	}
+	return 0
+}
+
+func (x *ArtifactUploadTarget) GetConditionalWrite() bool {
+	if x != nil {
+		return x.ConditionalWrite
+	}
+	return false
+}
+
 type BuildInputResponse struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Source          []byte                 `protobuf:"bytes,1,opt,name=source,proto3" json:"source,omitempty"`
 	ExpectedSha256  []byte                 `protobuf:"bytes,2,opt,name=expected_sha256,json=expectedSha256,proto3" json:"expected_sha256,omitempty"`
 	Language        string                 `protobuf:"bytes,3,opt,name=language,proto3" json:"language,omitempty"`
 	ImmutableConfig []byte                 `protobuf:"bytes,4,opt,name=immutable_config,json=immutableConfig,proto3" json:"immutable_config,omitempty"`
+	ArtifactUpload  *ArtifactUploadTarget  `protobuf:"bytes,5,opt,name=artifact_upload,json=artifactUpload,proto3" json:"artifact_upload,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
 
 func (x *BuildInputResponse) Reset() {
 	*x = BuildInputResponse{}
-	mi := &file_judge_worker_v1_worker_proto_msgTypes[19]
+	mi := &file_judge_worker_v1_worker_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1796,7 +1955,7 @@ func (x *BuildInputResponse) String() string {
 func (*BuildInputResponse) ProtoMessage() {}
 
 func (x *BuildInputResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_judge_worker_v1_worker_proto_msgTypes[19]
+	mi := &file_judge_worker_v1_worker_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1809,7 +1968,7 @@ func (x *BuildInputResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BuildInputResponse.ProtoReflect.Descriptor instead.
 func (*BuildInputResponse) Descriptor() ([]byte, []int) {
-	return file_judge_worker_v1_worker_proto_rawDescGZIP(), []int{19}
+	return file_judge_worker_v1_worker_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *BuildInputResponse) GetSource() []byte {
@@ -1840,6 +1999,269 @@ func (x *BuildInputResponse) GetImmutableConfig() []byte {
 	return nil
 }
 
+func (x *BuildInputResponse) GetArtifactUpload() *ArtifactUploadTarget {
+	if x != nil {
+		return x.ArtifactUpload
+	}
+	return nil
+}
+
+type ReportBuildResultRequest struct {
+	state                   protoimpl.MessageState `protogen:"open.v1"`
+	Connection              *ConnectionMetadata    `protobuf:"bytes,1,opt,name=connection,proto3" json:"connection,omitempty"`
+	Attempt                 *AttemptRef            `protobuf:"bytes,2,opt,name=attempt,proto3" json:"attempt,omitempty"`
+	RequestId               string                 `protobuf:"bytes,3,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	EventId                 string                 `protobuf:"bytes,4,opt,name=event_id,json=eventId,proto3" json:"event_id,omitempty"`
+	LeaseId                 string                 `protobuf:"bytes,5,opt,name=lease_id,json=leaseId,proto3" json:"lease_id,omitempty"`
+	LeaseToken              string                 `protobuf:"bytes,6,opt,name=lease_token,json=leaseToken,proto3" json:"lease_token,omitempty"`
+	Status                  BuildResultStatus      `protobuf:"varint,7,opt,name=status,proto3,enum=judge.worker.v1.BuildResultStatus" json:"status,omitempty"`
+	FailureCode             string                 `protobuf:"bytes,8,opt,name=failure_code,json=failureCode,proto3" json:"failure_code,omitempty"`
+	Diagnostics             string                 `protobuf:"bytes,9,opt,name=diagnostics,proto3" json:"diagnostics,omitempty"`
+	RetryableHint           bool                   `protobuf:"varint,10,opt,name=retryable_hint,json=retryableHint,proto3" json:"retryable_hint,omitempty"`
+	ArtifactId              string                 `protobuf:"bytes,11,opt,name=artifact_id,json=artifactId,proto3" json:"artifact_id,omitempty"`
+	ArtifactVersion         uint32                 `protobuf:"varint,12,opt,name=artifact_version,json=artifactVersion,proto3" json:"artifact_version,omitempty"`
+	ObjectKey               string                 `protobuf:"bytes,13,opt,name=object_key,json=objectKey,proto3" json:"object_key,omitempty"`
+	ManifestKey             string                 `protobuf:"bytes,14,opt,name=manifest_key,json=manifestKey,proto3" json:"manifest_key,omitempty"`
+	ArtifactSha256          []byte                 `protobuf:"bytes,15,opt,name=artifact_sha256,json=artifactSha256,proto3" json:"artifact_sha256,omitempty"`
+	ArtifactSizeBytes       uint64                 `protobuf:"varint,16,opt,name=artifact_size_bytes,json=artifactSizeBytes,proto3" json:"artifact_size_bytes,omitempty"`
+	HostRunId               string                 `protobuf:"bytes,17,opt,name=host_run_id,json=hostRunId,proto3" json:"host_run_id,omitempty"`
+	HostResultDigest        string                 `protobuf:"bytes,18,opt,name=host_result_digest,json=hostResultDigest,proto3" json:"host_result_digest,omitempty"`
+	HostArtifactDisposition string                 `protobuf:"bytes,19,opt,name=host_artifact_disposition,json=hostArtifactDisposition,proto3" json:"host_artifact_disposition,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
+}
+
+func (x *ReportBuildResultRequest) Reset() {
+	*x = ReportBuildResultRequest{}
+	mi := &file_judge_worker_v1_worker_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReportBuildResultRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReportBuildResultRequest) ProtoMessage() {}
+
+func (x *ReportBuildResultRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_judge_worker_v1_worker_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReportBuildResultRequest.ProtoReflect.Descriptor instead.
+func (*ReportBuildResultRequest) Descriptor() ([]byte, []int) {
+	return file_judge_worker_v1_worker_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *ReportBuildResultRequest) GetConnection() *ConnectionMetadata {
+	if x != nil {
+		return x.Connection
+	}
+	return nil
+}
+
+func (x *ReportBuildResultRequest) GetAttempt() *AttemptRef {
+	if x != nil {
+		return x.Attempt
+	}
+	return nil
+}
+
+func (x *ReportBuildResultRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *ReportBuildResultRequest) GetEventId() string {
+	if x != nil {
+		return x.EventId
+	}
+	return ""
+}
+
+func (x *ReportBuildResultRequest) GetLeaseId() string {
+	if x != nil {
+		return x.LeaseId
+	}
+	return ""
+}
+
+func (x *ReportBuildResultRequest) GetLeaseToken() string {
+	if x != nil {
+		return x.LeaseToken
+	}
+	return ""
+}
+
+func (x *ReportBuildResultRequest) GetStatus() BuildResultStatus {
+	if x != nil {
+		return x.Status
+	}
+	return BuildResultStatus_BUILD_RESULT_UNSPECIFIED
+}
+
+func (x *ReportBuildResultRequest) GetFailureCode() string {
+	if x != nil {
+		return x.FailureCode
+	}
+	return ""
+}
+
+func (x *ReportBuildResultRequest) GetDiagnostics() string {
+	if x != nil {
+		return x.Diagnostics
+	}
+	return ""
+}
+
+func (x *ReportBuildResultRequest) GetRetryableHint() bool {
+	if x != nil {
+		return x.RetryableHint
+	}
+	return false
+}
+
+func (x *ReportBuildResultRequest) GetArtifactId() string {
+	if x != nil {
+		return x.ArtifactId
+	}
+	return ""
+}
+
+func (x *ReportBuildResultRequest) GetArtifactVersion() uint32 {
+	if x != nil {
+		return x.ArtifactVersion
+	}
+	return 0
+}
+
+func (x *ReportBuildResultRequest) GetObjectKey() string {
+	if x != nil {
+		return x.ObjectKey
+	}
+	return ""
+}
+
+func (x *ReportBuildResultRequest) GetManifestKey() string {
+	if x != nil {
+		return x.ManifestKey
+	}
+	return ""
+}
+
+func (x *ReportBuildResultRequest) GetArtifactSha256() []byte {
+	if x != nil {
+		return x.ArtifactSha256
+	}
+	return nil
+}
+
+func (x *ReportBuildResultRequest) GetArtifactSizeBytes() uint64 {
+	if x != nil {
+		return x.ArtifactSizeBytes
+	}
+	return 0
+}
+
+func (x *ReportBuildResultRequest) GetHostRunId() string {
+	if x != nil {
+		return x.HostRunId
+	}
+	return ""
+}
+
+func (x *ReportBuildResultRequest) GetHostResultDigest() string {
+	if x != nil {
+		return x.HostResultDigest
+	}
+	return ""
+}
+
+func (x *ReportBuildResultRequest) GetHostArtifactDisposition() string {
+	if x != nil {
+		return x.HostArtifactDisposition
+	}
+	return ""
+}
+
+type ReportBuildResultResponse struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Disposition       MessageDisposition     `protobuf:"varint,1,opt,name=disposition,proto3,enum=judge.worker.v1.MessageDisposition" json:"disposition,omitempty"`
+	ArtifactLifecycle string                 `protobuf:"bytes,2,opt,name=artifact_lifecycle,json=artifactLifecycle,proto3" json:"artifact_lifecycle,omitempty"`
+	BuildJobStatus    string                 `protobuf:"bytes,3,opt,name=build_job_status,json=buildJobStatus,proto3" json:"build_job_status,omitempty"`
+	SafeErrorCode     string                 `protobuf:"bytes,4,opt,name=safe_error_code,json=safeErrorCode,proto3" json:"safe_error_code,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *ReportBuildResultResponse) Reset() {
+	*x = ReportBuildResultResponse{}
+	mi := &file_judge_worker_v1_worker_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReportBuildResultResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReportBuildResultResponse) ProtoMessage() {}
+
+func (x *ReportBuildResultResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_judge_worker_v1_worker_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReportBuildResultResponse.ProtoReflect.Descriptor instead.
+func (*ReportBuildResultResponse) Descriptor() ([]byte, []int) {
+	return file_judge_worker_v1_worker_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *ReportBuildResultResponse) GetDisposition() MessageDisposition {
+	if x != nil {
+		return x.Disposition
+	}
+	return MessageDisposition_MESSAGE_UNSPECIFIED
+}
+
+func (x *ReportBuildResultResponse) GetArtifactLifecycle() string {
+	if x != nil {
+		return x.ArtifactLifecycle
+	}
+	return ""
+}
+
+func (x *ReportBuildResultResponse) GetBuildJobStatus() string {
+	if x != nil {
+		return x.BuildJobStatus
+	}
+	return ""
+}
+
+func (x *ReportBuildResultResponse) GetSafeErrorCode() string {
+	if x != nil {
+		return x.SafeErrorCode
+	}
+	return ""
+}
+
 type RouteCommandRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
@@ -1852,7 +2274,7 @@ type RouteCommandRequest struct {
 
 func (x *RouteCommandRequest) Reset() {
 	*x = RouteCommandRequest{}
-	mi := &file_judge_worker_v1_worker_proto_msgTypes[20]
+	mi := &file_judge_worker_v1_worker_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1864,7 +2286,7 @@ func (x *RouteCommandRequest) String() string {
 func (*RouteCommandRequest) ProtoMessage() {}
 
 func (x *RouteCommandRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_judge_worker_v1_worker_proto_msgTypes[20]
+	mi := &file_judge_worker_v1_worker_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1877,7 +2299,7 @@ func (x *RouteCommandRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RouteCommandRequest.ProtoReflect.Descriptor instead.
 func (*RouteCommandRequest) Descriptor() ([]byte, []int) {
-	return file_judge_worker_v1_worker_proto_rawDescGZIP(), []int{20}
+	return file_judge_worker_v1_worker_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *RouteCommandRequest) GetRequestId() string {
@@ -1918,7 +2340,7 @@ type RouteCommandResponse struct {
 
 func (x *RouteCommandResponse) Reset() {
 	*x = RouteCommandResponse{}
-	mi := &file_judge_worker_v1_worker_proto_msgTypes[21]
+	mi := &file_judge_worker_v1_worker_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1930,7 +2352,7 @@ func (x *RouteCommandResponse) String() string {
 func (*RouteCommandResponse) ProtoMessage() {}
 
 func (x *RouteCommandResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_judge_worker_v1_worker_proto_msgTypes[21]
+	mi := &file_judge_worker_v1_worker_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1943,7 +2365,7 @@ func (x *RouteCommandResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RouteCommandResponse.ProtoReflect.Descriptor instead.
 func (*RouteCommandResponse) Descriptor() ([]byte, []int) {
-	return file_judge_worker_v1_worker_proto_rawDescGZIP(), []int{21}
+	return file_judge_worker_v1_worker_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *RouteCommandResponse) GetDisposition() MessageDisposition {
@@ -2122,12 +2544,56 @@ const file_judge_worker_v1_worker_proto_rawDesc = "" +
 	"\n" +
 	"source_ref\x18\x05 \x01(\tR\tsourceRef\x12\x1f\n" +
 	"\vlease_token\x18\x06 \x01(\tR\n" +
-	"leaseToken\"\x9c\x01\n" +
+	"leaseToken\"\xba\x02\n" +
+	"\x14ArtifactUploadTarget\x12\x16\n" +
+	"\x06bucket\x18\x01 \x01(\tR\x06bucket\x12\x1d\n" +
+	"\n" +
+	"object_key\x18\x02 \x01(\tR\tobjectKey\x12!\n" +
+	"\fmanifest_key\x18\x03 \x01(\tR\vmanifestKey\x12$\n" +
+	"\x0eobject_put_url\x18\x04 \x01(\tR\fobjectPutUrl\x12(\n" +
+	"\x10manifest_put_url\x18\x05 \x01(\tR\x0emanifestPutUrl\x12\x1d\n" +
+	"\n" +
+	"expires_at\x18\x06 \x01(\tR\texpiresAt\x12,\n" +
+	"\x12max_artifact_bytes\x18\a \x01(\x04R\x10maxArtifactBytes\x12+\n" +
+	"\x11conditional_write\x18\b \x01(\bR\x10conditionalWrite\"\xec\x01\n" +
 	"\x12BuildInputResponse\x12\x16\n" +
 	"\x06source\x18\x01 \x01(\fR\x06source\x12'\n" +
 	"\x0fexpected_sha256\x18\x02 \x01(\fR\x0eexpectedSha256\x12\x1a\n" +
 	"\blanguage\x18\x03 \x01(\tR\blanguage\x12)\n" +
-	"\x10immutable_config\x18\x04 \x01(\fR\x0fimmutableConfig\"\xb0\x01\n" +
+	"\x10immutable_config\x18\x04 \x01(\fR\x0fimmutableConfig\x12N\n" +
+	"\x0fartifact_upload\x18\x05 \x01(\v2%.judge.worker.v1.ArtifactUploadTargetR\x0eartifactUpload\"\xa5\x06\n" +
+	"\x18ReportBuildResultRequest\x12C\n" +
+	"\n" +
+	"connection\x18\x01 \x01(\v2#.judge.worker.v1.ConnectionMetadataR\n" +
+	"connection\x125\n" +
+	"\aattempt\x18\x02 \x01(\v2\x1b.judge.worker.v1.AttemptRefR\aattempt\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x03 \x01(\tR\trequestId\x12\x19\n" +
+	"\bevent_id\x18\x04 \x01(\tR\aeventId\x12\x19\n" +
+	"\blease_id\x18\x05 \x01(\tR\aleaseId\x12\x1f\n" +
+	"\vlease_token\x18\x06 \x01(\tR\n" +
+	"leaseToken\x12:\n" +
+	"\x06status\x18\a \x01(\x0e2\".judge.worker.v1.BuildResultStatusR\x06status\x12!\n" +
+	"\ffailure_code\x18\b \x01(\tR\vfailureCode\x12 \n" +
+	"\vdiagnostics\x18\t \x01(\tR\vdiagnostics\x12%\n" +
+	"\x0eretryable_hint\x18\n" +
+	" \x01(\bR\rretryableHint\x12\x1f\n" +
+	"\vartifact_id\x18\v \x01(\tR\n" +
+	"artifactId\x12)\n" +
+	"\x10artifact_version\x18\f \x01(\rR\x0fartifactVersion\x12\x1d\n" +
+	"\n" +
+	"object_key\x18\r \x01(\tR\tobjectKey\x12!\n" +
+	"\fmanifest_key\x18\x0e \x01(\tR\vmanifestKey\x12'\n" +
+	"\x0fartifact_sha256\x18\x0f \x01(\fR\x0eartifactSha256\x12.\n" +
+	"\x13artifact_size_bytes\x18\x10 \x01(\x04R\x11artifactSizeBytes\x12\x1e\n" +
+	"\vhost_run_id\x18\x11 \x01(\tR\thostRunId\x12,\n" +
+	"\x12host_result_digest\x18\x12 \x01(\tR\x10hostResultDigest\x12:\n" +
+	"\x19host_artifact_disposition\x18\x13 \x01(\tR\x17hostArtifactDisposition\"\xe3\x01\n" +
+	"\x19ReportBuildResultResponse\x12E\n" +
+	"\vdisposition\x18\x01 \x01(\x0e2#.judge.worker.v1.MessageDispositionR\vdisposition\x12-\n" +
+	"\x12artifact_lifecycle\x18\x02 \x01(\tR\x11artifactLifecycle\x12(\n" +
+	"\x10build_job_status\x18\x03 \x01(\tR\x0ebuildJobStatus\x12&\n" +
+	"\x0fsafe_error_code\x18\x04 \x01(\tR\rsafeErrorCode\"\xb0\x01\n" +
 	"\x13RouteCommandRequest\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1b\n" +
@@ -2165,13 +2631,21 @@ const file_judge_worker_v1_worker_proto_rawDesc = "" +
 	"\bACCEPTED\x10\x01\x12\r\n" +
 	"\tDUPLICATE\x10\x02\x12\f\n" +
 	"\bREJECTED\x10\x03\x12\x0f\n" +
-	"\vSTALE_EPOCH\x10\x042\x91\x05\n" +
+	"\vSTALE_EPOCH\x10\x04*\xcc\x01\n" +
+	"\x11BuildResultStatus\x12\x1c\n" +
+	"\x18BUILD_RESULT_UNSPECIFIED\x10\x00\x12\x1a\n" +
+	"\x16BUILD_RESULT_SUCCEEDED\x10\x01\x12\x1e\n" +
+	"\x1aBUILD_RESULT_COMPILE_ERROR\x10\x02\x12\x18\n" +
+	"\x14BUILD_RESULT_TIMEOUT\x10\x03\x12\x1d\n" +
+	"\x19BUILD_RESULT_SYSTEM_ERROR\x10\x04\x12$\n" +
+	" BUILD_RESULT_CONFIGURATION_ERROR\x10\x052\xfd\x05\n" +
 	"\rWorkerGateway\x12X\n" +
 	"\aControl\x12#.judge.worker.v1.WorkerControlFrame\x1a$.judge.worker.v1.BackendControlFrame(\x010\x01\x12X\n" +
 	"\aRuntime\x12#.judge.worker.v1.WorkerRuntimeFrame\x1a$.judge.worker.v1.BackendRuntimeFrame(\x010\x01\x12W\n" +
 	"\x11ClaimBuildAttempt\x12\".judge.worker.v1.BuildClaimRequest\x1a\x1e.judge.worker.v1.ClaimResponse\x12U\n" +
 	"\x0fRenewBuildLease\x12\".judge.worker.v1.RenewLeaseRequest\x1a\x1e.judge.worker.v1.LeaseResponse\x12Z\n" +
-	"\x0fFetchBuildInput\x12\".judge.worker.v1.BuildInputRequest\x1a#.judge.worker.v1.BuildInputResponse\x12c\n" +
+	"\x0fFetchBuildInput\x12\".judge.worker.v1.BuildInputRequest\x1a#.judge.worker.v1.BuildInputResponse\x12j\n" +
+	"\x11ReportBuildResult\x12).judge.worker.v1.ReportBuildResultRequest\x1a*.judge.worker.v1.ReportBuildResultResponse\x12c\n" +
 	"\x17ClaimInteractiveSession\x12(.judge.worker.v1.InteractiveClaimRequest\x1a\x1e.judge.worker.v1.ClaimResponse\x12[\n" +
 	"\x15RenewInteractiveLease\x12\".judge.worker.v1.RenewLeaseRequest\x1a\x1e.judge.worker.v1.LeaseResponse2q\n" +
 	"\x12BackendWorkerRelay\x12[\n" +
@@ -2189,87 +2663,98 @@ func file_judge_worker_v1_worker_proto_rawDescGZIP() []byte {
 	return file_judge_worker_v1_worker_proto_rawDescData
 }
 
-var file_judge_worker_v1_worker_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_judge_worker_v1_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
+var file_judge_worker_v1_worker_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
+var file_judge_worker_v1_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
 var file_judge_worker_v1_worker_proto_goTypes = []any{
-	(WorkerPool)(0),                 // 0: judge.worker.v1.WorkerPool
-	(WorkerStatus)(0),               // 1: judge.worker.v1.WorkerStatus
-	(ClaimDisposition)(0),           // 2: judge.worker.v1.ClaimDisposition
-	(MessageDisposition)(0),         // 3: judge.worker.v1.MessageDisposition
-	(*ConnectionMetadata)(nil),      // 4: judge.worker.v1.ConnectionMetadata
-	(*ResourceCapacity)(nil),        // 5: judge.worker.v1.ResourceCapacity
-	(*RegisterRequest)(nil),         // 6: judge.worker.v1.RegisterRequest
-	(*RegisterAck)(nil),             // 7: judge.worker.v1.RegisterAck
-	(*HeartbeatRequest)(nil),        // 8: judge.worker.v1.HeartbeatRequest
-	(*HeartbeatAck)(nil),            // 9: judge.worker.v1.HeartbeatAck
-	(*DrainRequest)(nil),            // 10: judge.worker.v1.DrainRequest
-	(*DrainAck)(nil),                // 11: judge.worker.v1.DrainAck
-	(*WorkerControlFrame)(nil),      // 12: judge.worker.v1.WorkerControlFrame
-	(*BackendControlFrame)(nil),     // 13: judge.worker.v1.BackendControlFrame
-	(*WorkerRuntimeFrame)(nil),      // 14: judge.worker.v1.WorkerRuntimeFrame
-	(*BackendRuntimeFrame)(nil),     // 15: judge.worker.v1.BackendRuntimeFrame
-	(*AttemptRef)(nil),              // 16: judge.worker.v1.AttemptRef
-	(*BuildClaimRequest)(nil),       // 17: judge.worker.v1.BuildClaimRequest
-	(*InteractiveClaimRequest)(nil), // 18: judge.worker.v1.InteractiveClaimRequest
-	(*ClaimResponse)(nil),           // 19: judge.worker.v1.ClaimResponse
-	(*RenewLeaseRequest)(nil),       // 20: judge.worker.v1.RenewLeaseRequest
-	(*LeaseResponse)(nil),           // 21: judge.worker.v1.LeaseResponse
-	(*BuildInputRequest)(nil),       // 22: judge.worker.v1.BuildInputRequest
-	(*BuildInputResponse)(nil),      // 23: judge.worker.v1.BuildInputResponse
-	(*RouteCommandRequest)(nil),     // 24: judge.worker.v1.RouteCommandRequest
-	(*RouteCommandResponse)(nil),    // 25: judge.worker.v1.RouteCommandResponse
+	(WorkerPool)(0),                   // 0: judge.worker.v1.WorkerPool
+	(WorkerStatus)(0),                 // 1: judge.worker.v1.WorkerStatus
+	(ClaimDisposition)(0),             // 2: judge.worker.v1.ClaimDisposition
+	(MessageDisposition)(0),           // 3: judge.worker.v1.MessageDisposition
+	(BuildResultStatus)(0),            // 4: judge.worker.v1.BuildResultStatus
+	(*ConnectionMetadata)(nil),        // 5: judge.worker.v1.ConnectionMetadata
+	(*ResourceCapacity)(nil),          // 6: judge.worker.v1.ResourceCapacity
+	(*RegisterRequest)(nil),           // 7: judge.worker.v1.RegisterRequest
+	(*RegisterAck)(nil),               // 8: judge.worker.v1.RegisterAck
+	(*HeartbeatRequest)(nil),          // 9: judge.worker.v1.HeartbeatRequest
+	(*HeartbeatAck)(nil),              // 10: judge.worker.v1.HeartbeatAck
+	(*DrainRequest)(nil),              // 11: judge.worker.v1.DrainRequest
+	(*DrainAck)(nil),                  // 12: judge.worker.v1.DrainAck
+	(*WorkerControlFrame)(nil),        // 13: judge.worker.v1.WorkerControlFrame
+	(*BackendControlFrame)(nil),       // 14: judge.worker.v1.BackendControlFrame
+	(*WorkerRuntimeFrame)(nil),        // 15: judge.worker.v1.WorkerRuntimeFrame
+	(*BackendRuntimeFrame)(nil),       // 16: judge.worker.v1.BackendRuntimeFrame
+	(*AttemptRef)(nil),                // 17: judge.worker.v1.AttemptRef
+	(*BuildClaimRequest)(nil),         // 18: judge.worker.v1.BuildClaimRequest
+	(*InteractiveClaimRequest)(nil),   // 19: judge.worker.v1.InteractiveClaimRequest
+	(*ClaimResponse)(nil),             // 20: judge.worker.v1.ClaimResponse
+	(*RenewLeaseRequest)(nil),         // 21: judge.worker.v1.RenewLeaseRequest
+	(*LeaseResponse)(nil),             // 22: judge.worker.v1.LeaseResponse
+	(*BuildInputRequest)(nil),         // 23: judge.worker.v1.BuildInputRequest
+	(*ArtifactUploadTarget)(nil),      // 24: judge.worker.v1.ArtifactUploadTarget
+	(*BuildInputResponse)(nil),        // 25: judge.worker.v1.BuildInputResponse
+	(*ReportBuildResultRequest)(nil),  // 26: judge.worker.v1.ReportBuildResultRequest
+	(*ReportBuildResultResponse)(nil), // 27: judge.worker.v1.ReportBuildResultResponse
+	(*RouteCommandRequest)(nil),       // 28: judge.worker.v1.RouteCommandRequest
+	(*RouteCommandResponse)(nil),      // 29: judge.worker.v1.RouteCommandResponse
 }
 var file_judge_worker_v1_worker_proto_depIdxs = []int32{
 	0,  // 0: judge.worker.v1.RegisterRequest.pool:type_name -> judge.worker.v1.WorkerPool
-	5,  // 1: judge.worker.v1.RegisterRequest.capacity:type_name -> judge.worker.v1.ResourceCapacity
-	4,  // 2: judge.worker.v1.RegisterAck.connection:type_name -> judge.worker.v1.ConnectionMetadata
-	4,  // 3: judge.worker.v1.HeartbeatRequest.connection:type_name -> judge.worker.v1.ConnectionMetadata
-	5,  // 4: judge.worker.v1.HeartbeatRequest.capacity:type_name -> judge.worker.v1.ResourceCapacity
+	6,  // 1: judge.worker.v1.RegisterRequest.capacity:type_name -> judge.worker.v1.ResourceCapacity
+	5,  // 2: judge.worker.v1.RegisterAck.connection:type_name -> judge.worker.v1.ConnectionMetadata
+	5,  // 3: judge.worker.v1.HeartbeatRequest.connection:type_name -> judge.worker.v1.ConnectionMetadata
+	6,  // 4: judge.worker.v1.HeartbeatRequest.capacity:type_name -> judge.worker.v1.ResourceCapacity
 	3,  // 5: judge.worker.v1.HeartbeatAck.disposition:type_name -> judge.worker.v1.MessageDisposition
-	4,  // 6: judge.worker.v1.DrainRequest.connection:type_name -> judge.worker.v1.ConnectionMetadata
+	5,  // 6: judge.worker.v1.DrainRequest.connection:type_name -> judge.worker.v1.ConnectionMetadata
 	3,  // 7: judge.worker.v1.DrainAck.disposition:type_name -> judge.worker.v1.MessageDisposition
 	1,  // 8: judge.worker.v1.DrainAck.status:type_name -> judge.worker.v1.WorkerStatus
-	6,  // 9: judge.worker.v1.WorkerControlFrame.register:type_name -> judge.worker.v1.RegisterRequest
-	8,  // 10: judge.worker.v1.WorkerControlFrame.heartbeat:type_name -> judge.worker.v1.HeartbeatRequest
-	10, // 11: judge.worker.v1.WorkerControlFrame.drain:type_name -> judge.worker.v1.DrainRequest
-	7,  // 12: judge.worker.v1.BackendControlFrame.registered:type_name -> judge.worker.v1.RegisterAck
-	9,  // 13: judge.worker.v1.BackendControlFrame.heartbeat_ack:type_name -> judge.worker.v1.HeartbeatAck
-	11, // 14: judge.worker.v1.BackendControlFrame.drain_ack:type_name -> judge.worker.v1.DrainAck
-	4,  // 15: judge.worker.v1.WorkerRuntimeFrame.connection:type_name -> judge.worker.v1.ConnectionMetadata
-	4,  // 16: judge.worker.v1.BackendRuntimeFrame.connection:type_name -> judge.worker.v1.ConnectionMetadata
-	4,  // 17: judge.worker.v1.BuildClaimRequest.connection:type_name -> judge.worker.v1.ConnectionMetadata
-	16, // 18: judge.worker.v1.BuildClaimRequest.attempt:type_name -> judge.worker.v1.AttemptRef
-	4,  // 19: judge.worker.v1.InteractiveClaimRequest.connection:type_name -> judge.worker.v1.ConnectionMetadata
-	16, // 20: judge.worker.v1.InteractiveClaimRequest.attempt:type_name -> judge.worker.v1.AttemptRef
+	7,  // 9: judge.worker.v1.WorkerControlFrame.register:type_name -> judge.worker.v1.RegisterRequest
+	9,  // 10: judge.worker.v1.WorkerControlFrame.heartbeat:type_name -> judge.worker.v1.HeartbeatRequest
+	11, // 11: judge.worker.v1.WorkerControlFrame.drain:type_name -> judge.worker.v1.DrainRequest
+	8,  // 12: judge.worker.v1.BackendControlFrame.registered:type_name -> judge.worker.v1.RegisterAck
+	10, // 13: judge.worker.v1.BackendControlFrame.heartbeat_ack:type_name -> judge.worker.v1.HeartbeatAck
+	12, // 14: judge.worker.v1.BackendControlFrame.drain_ack:type_name -> judge.worker.v1.DrainAck
+	5,  // 15: judge.worker.v1.WorkerRuntimeFrame.connection:type_name -> judge.worker.v1.ConnectionMetadata
+	5,  // 16: judge.worker.v1.BackendRuntimeFrame.connection:type_name -> judge.worker.v1.ConnectionMetadata
+	5,  // 17: judge.worker.v1.BuildClaimRequest.connection:type_name -> judge.worker.v1.ConnectionMetadata
+	17, // 18: judge.worker.v1.BuildClaimRequest.attempt:type_name -> judge.worker.v1.AttemptRef
+	5,  // 19: judge.worker.v1.InteractiveClaimRequest.connection:type_name -> judge.worker.v1.ConnectionMetadata
+	17, // 20: judge.worker.v1.InteractiveClaimRequest.attempt:type_name -> judge.worker.v1.AttemptRef
 	2,  // 21: judge.worker.v1.ClaimResponse.disposition:type_name -> judge.worker.v1.ClaimDisposition
-	4,  // 22: judge.worker.v1.RenewLeaseRequest.connection:type_name -> judge.worker.v1.ConnectionMetadata
-	16, // 23: judge.worker.v1.RenewLeaseRequest.attempt:type_name -> judge.worker.v1.AttemptRef
+	5,  // 22: judge.worker.v1.RenewLeaseRequest.connection:type_name -> judge.worker.v1.ConnectionMetadata
+	17, // 23: judge.worker.v1.RenewLeaseRequest.attempt:type_name -> judge.worker.v1.AttemptRef
 	2,  // 24: judge.worker.v1.LeaseResponse.disposition:type_name -> judge.worker.v1.ClaimDisposition
-	4,  // 25: judge.worker.v1.BuildInputRequest.connection:type_name -> judge.worker.v1.ConnectionMetadata
-	16, // 26: judge.worker.v1.BuildInputRequest.attempt:type_name -> judge.worker.v1.AttemptRef
-	4,  // 27: judge.worker.v1.RouteCommandRequest.connection:type_name -> judge.worker.v1.ConnectionMetadata
-	3,  // 28: judge.worker.v1.RouteCommandResponse.disposition:type_name -> judge.worker.v1.MessageDisposition
-	12, // 29: judge.worker.v1.WorkerGateway.Control:input_type -> judge.worker.v1.WorkerControlFrame
-	14, // 30: judge.worker.v1.WorkerGateway.Runtime:input_type -> judge.worker.v1.WorkerRuntimeFrame
-	17, // 31: judge.worker.v1.WorkerGateway.ClaimBuildAttempt:input_type -> judge.worker.v1.BuildClaimRequest
-	20, // 32: judge.worker.v1.WorkerGateway.RenewBuildLease:input_type -> judge.worker.v1.RenewLeaseRequest
-	22, // 33: judge.worker.v1.WorkerGateway.FetchBuildInput:input_type -> judge.worker.v1.BuildInputRequest
-	18, // 34: judge.worker.v1.WorkerGateway.ClaimInteractiveSession:input_type -> judge.worker.v1.InteractiveClaimRequest
-	20, // 35: judge.worker.v1.WorkerGateway.RenewInteractiveLease:input_type -> judge.worker.v1.RenewLeaseRequest
-	24, // 36: judge.worker.v1.BackendWorkerRelay.RouteCommand:input_type -> judge.worker.v1.RouteCommandRequest
-	13, // 37: judge.worker.v1.WorkerGateway.Control:output_type -> judge.worker.v1.BackendControlFrame
-	15, // 38: judge.worker.v1.WorkerGateway.Runtime:output_type -> judge.worker.v1.BackendRuntimeFrame
-	19, // 39: judge.worker.v1.WorkerGateway.ClaimBuildAttempt:output_type -> judge.worker.v1.ClaimResponse
-	21, // 40: judge.worker.v1.WorkerGateway.RenewBuildLease:output_type -> judge.worker.v1.LeaseResponse
-	23, // 41: judge.worker.v1.WorkerGateway.FetchBuildInput:output_type -> judge.worker.v1.BuildInputResponse
-	19, // 42: judge.worker.v1.WorkerGateway.ClaimInteractiveSession:output_type -> judge.worker.v1.ClaimResponse
-	21, // 43: judge.worker.v1.WorkerGateway.RenewInteractiveLease:output_type -> judge.worker.v1.LeaseResponse
-	25, // 44: judge.worker.v1.BackendWorkerRelay.RouteCommand:output_type -> judge.worker.v1.RouteCommandResponse
-	37, // [37:45] is the sub-list for method output_type
-	29, // [29:37] is the sub-list for method input_type
-	29, // [29:29] is the sub-list for extension type_name
-	29, // [29:29] is the sub-list for extension extendee
-	0,  // [0:29] is the sub-list for field type_name
+	5,  // 25: judge.worker.v1.BuildInputRequest.connection:type_name -> judge.worker.v1.ConnectionMetadata
+	17, // 26: judge.worker.v1.BuildInputRequest.attempt:type_name -> judge.worker.v1.AttemptRef
+	24, // 27: judge.worker.v1.BuildInputResponse.artifact_upload:type_name -> judge.worker.v1.ArtifactUploadTarget
+	5,  // 28: judge.worker.v1.ReportBuildResultRequest.connection:type_name -> judge.worker.v1.ConnectionMetadata
+	17, // 29: judge.worker.v1.ReportBuildResultRequest.attempt:type_name -> judge.worker.v1.AttemptRef
+	4,  // 30: judge.worker.v1.ReportBuildResultRequest.status:type_name -> judge.worker.v1.BuildResultStatus
+	3,  // 31: judge.worker.v1.ReportBuildResultResponse.disposition:type_name -> judge.worker.v1.MessageDisposition
+	5,  // 32: judge.worker.v1.RouteCommandRequest.connection:type_name -> judge.worker.v1.ConnectionMetadata
+	3,  // 33: judge.worker.v1.RouteCommandResponse.disposition:type_name -> judge.worker.v1.MessageDisposition
+	13, // 34: judge.worker.v1.WorkerGateway.Control:input_type -> judge.worker.v1.WorkerControlFrame
+	15, // 35: judge.worker.v1.WorkerGateway.Runtime:input_type -> judge.worker.v1.WorkerRuntimeFrame
+	18, // 36: judge.worker.v1.WorkerGateway.ClaimBuildAttempt:input_type -> judge.worker.v1.BuildClaimRequest
+	21, // 37: judge.worker.v1.WorkerGateway.RenewBuildLease:input_type -> judge.worker.v1.RenewLeaseRequest
+	23, // 38: judge.worker.v1.WorkerGateway.FetchBuildInput:input_type -> judge.worker.v1.BuildInputRequest
+	26, // 39: judge.worker.v1.WorkerGateway.ReportBuildResult:input_type -> judge.worker.v1.ReportBuildResultRequest
+	19, // 40: judge.worker.v1.WorkerGateway.ClaimInteractiveSession:input_type -> judge.worker.v1.InteractiveClaimRequest
+	21, // 41: judge.worker.v1.WorkerGateway.RenewInteractiveLease:input_type -> judge.worker.v1.RenewLeaseRequest
+	28, // 42: judge.worker.v1.BackendWorkerRelay.RouteCommand:input_type -> judge.worker.v1.RouteCommandRequest
+	14, // 43: judge.worker.v1.WorkerGateway.Control:output_type -> judge.worker.v1.BackendControlFrame
+	16, // 44: judge.worker.v1.WorkerGateway.Runtime:output_type -> judge.worker.v1.BackendRuntimeFrame
+	20, // 45: judge.worker.v1.WorkerGateway.ClaimBuildAttempt:output_type -> judge.worker.v1.ClaimResponse
+	22, // 46: judge.worker.v1.WorkerGateway.RenewBuildLease:output_type -> judge.worker.v1.LeaseResponse
+	25, // 47: judge.worker.v1.WorkerGateway.FetchBuildInput:output_type -> judge.worker.v1.BuildInputResponse
+	27, // 48: judge.worker.v1.WorkerGateway.ReportBuildResult:output_type -> judge.worker.v1.ReportBuildResultResponse
+	20, // 49: judge.worker.v1.WorkerGateway.ClaimInteractiveSession:output_type -> judge.worker.v1.ClaimResponse
+	22, // 50: judge.worker.v1.WorkerGateway.RenewInteractiveLease:output_type -> judge.worker.v1.LeaseResponse
+	29, // 51: judge.worker.v1.BackendWorkerRelay.RouteCommand:output_type -> judge.worker.v1.RouteCommandResponse
+	43, // [43:52] is the sub-list for method output_type
+	34, // [34:43] is the sub-list for method input_type
+	34, // [34:34] is the sub-list for extension type_name
+	34, // [34:34] is the sub-list for extension extendee
+	0,  // [0:34] is the sub-list for field type_name
 }
 
 func init() { file_judge_worker_v1_worker_proto_init() }
@@ -2292,8 +2777,8 @@ func file_judge_worker_v1_worker_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_judge_worker_v1_worker_proto_rawDesc), len(file_judge_worker_v1_worker_proto_rawDesc)),
-			NumEnums:      4,
-			NumMessages:   22,
+			NumEnums:      5,
+			NumMessages:   25,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

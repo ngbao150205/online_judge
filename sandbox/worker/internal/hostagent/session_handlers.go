@@ -146,11 +146,16 @@ type attemptOwnerKey struct {
 	generation     string
 }
 
+type launchGrantSettler interface {
+	SettleLaunchGrant(ctx context.Context, grantID string, request LaunchGrantSettlementRequest) (LaunchGrantSettlementResponse, error)
+}
+
 type workspaceRecord struct {
 	owner               attemptOwnerKey
 	workspaceID         string
 	buildJobID          string
 	authorizationID     string
+	lastGrantID         string
 	workerBootID        string
 	leaseID             string
 	leaseToken          string
@@ -1093,6 +1098,11 @@ func (s *BuildSessionStore) RunBuildHandler() OperationHandler {
 				return finishPreLaunch(fmt.Errorf("%w: launch grant not usable (%s)", ErrProtocolRequest, code), false, false)
 			}
 			lastGrantID = issueResp.GrantID
+			s.mu.Lock()
+			if curWS, ok := s.workspaces[wsID]; ok {
+				curWS.lastGrantID = lastGrantID
+			}
+			s.mu.Unlock()
 			if s.journal != nil {
 				buildRunJournal.GrantID = lastGrantID
 				if err := s.journal.UpsertRun(grantCtx, buildRunJournal); err != nil {
@@ -1387,6 +1397,7 @@ func (s *BuildSessionStore) ReleaseWorkspaceHandler() OperationHandler {
 		wsSnap := snapshotWorkspaceLocked(ws, ws.state, ws.stateVersion)
 		localPath := ws.localPath
 		scratch := ws.scratch
+		grantID := ws.lastGrantID
 		s.mu.Unlock()
 
 		if s.journal != nil {
@@ -1442,6 +1453,36 @@ func (s *BuildSessionStore) ReleaseWorkspaceHandler() OperationHandler {
 				ws.stateVersion++
 				s.mu.Unlock()
 				return OperationResult{}, fmt.Errorf("persist released workspace: %w", err)
+			}
+		}
+
+		if s.backendAuth != nil && grantID != "" {
+			if settler, ok := s.backendAuth.(launchGrantSettler); ok {
+				epoch := s.fencingEpoch()
+				sum := sha256.Sum256([]byte(wsSnap.WorkspaceID + "\x00" + grantID + "\x00" + cleanupRef + "\x00" + req.ReleaseReason))
+				evidenceRef := strings.Map(func(r rune) rune {
+					if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == ':' || r == '-' {
+						return r
+					}
+					return '_'
+				}, cleanupRef)
+				if len(evidenceRef) > 128 {
+					evidenceRef = evidenceRef[:128]
+				}
+				settleCtx, cancelSettle := context.WithTimeout(ctx, defaultBackendCallTimeout)
+				_, settleErr := settler.SettleLaunchGrant(settleCtx, grantID, LaunchGrantSettlementRequest{
+					FencingEpoch:      epoch,
+					EvidenceDigestHex: hex.EncodeToString(sum[:]),
+					EvidenceReference: evidenceRef,
+					ReleaseReason:     req.ReleaseReason,
+				})
+				cancelSettle()
+				if settleErr != nil {
+					var beErr *BackendControlError
+					if !(req.ReleaseReason != "BUILD_COMPLETE" && errors.As(settleErr, &beErr) && beErr.Code == "GRANT_NOT_SETTLEABLE") {
+						return OperationResult{}, fmt.Errorf("settle launch grant after workspace release: %w", settleErr)
+					}
+				}
 			}
 		}
 

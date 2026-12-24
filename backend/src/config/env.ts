@@ -71,6 +71,18 @@ const environmentSchema = z.object({
   SQS_ENDPOINT_URL: optionalUrl,
   AWS_REGION: z.string().min(1).default('ap-southeast-1'),
   AWS_ACCESS_KEY_ID: optionalText, AWS_SECRET_ACCESS_KEY: optionalText, AWS_SESSION_TOKEN: optionalText,
+  ARTIFACT_STORAGE_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  ARTIFACT_STORAGE_BUCKET: optionalText,
+  ARTIFACT_STORAGE_REGION: z.string().min(1).default('us-east-1'),
+  ARTIFACT_STORAGE_ENDPOINT: optionalUrl,
+  ARTIFACT_STORAGE_PUBLIC_ENDPOINT: optionalUrl,
+  ARTIFACT_STORAGE_FORCE_PATH_STYLE: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
+  ARTIFACT_STORAGE_ACCESS_KEY_ID: optionalText,
+  ARTIFACT_STORAGE_SECRET_ACCESS_KEY: optionalText,
+  ARTIFACT_STORAGE_SESSION_TOKEN: optionalText,
+  ARTIFACT_STORAGE_PRESIGN_TTL_SECONDS: z.coerce.number().int().min(30).max(900).default(300),
+  ARTIFACT_STORAGE_MAX_BYTES: z.coerce.number().int().min(1024).max(268435456).default(67108864),
+  ARTIFACT_STORAGE_CONDITIONAL_WRITE: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
   GOOGLE_CLIENT_ID: optionalText,
   SMTP_HOST: z.string().min(1).default('smtp.gmail.com'),
   SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
@@ -146,6 +158,12 @@ export function readEnvironment(input: NodeJS.ProcessEnv = process.env) {
     if (digest !== undefined && !/^sha256:[a-f0-9]{64}$/i.test(digest)) {
       throw new Error(`Cấu hình môi trường không hợp lệ: ${key}`);
     }
+  }
+  if (Boolean(parsed.data.ARTIFACT_STORAGE_ACCESS_KEY_ID) !== Boolean(parsed.data.ARTIFACT_STORAGE_SECRET_ACCESS_KEY)) {
+    throw new Error('Cấu hình môi trường không hợp lệ: ARTIFACT_STORAGE_ACCESS_KEY_ID');
+  }
+  if (parsed.data.ARTIFACT_STORAGE_ENABLED && !parsed.data.ARTIFACT_STORAGE_BUCKET) {
+    throw new Error('Cấu hình môi trường không hợp lệ: ARTIFACT_STORAGE_BUCKET');
   }
   return parsed.data;
 }

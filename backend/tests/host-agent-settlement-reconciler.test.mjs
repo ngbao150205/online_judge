@@ -85,7 +85,9 @@ function createFakeSettings(candidates, opts = {}) {
         },
         async $executeRaw(query) {
           const sql = sqlText(query);
-          if (sql.includes('UPDATE build_attempts')) {
+          if (sql.includes('UPDATE build_attempts') && sql.includes('"settlementStatus"')) {
+            events.push('settle:build_attempts');
+          } else if (sql.includes('UPDATE build_attempts')) {
             events.push('fence:build_attempts');
           } else if (sql.includes('INSERT INTO runtime_settlement_evidence')) {
             events.push({ op: 'insert:evidence', values: query.values });
@@ -93,6 +95,8 @@ function createFakeSettings(candidates, opts = {}) {
             events.push('settle:host_agent_commands');
           } else if (sql.includes('UPDATE host_launch_grants')) {
             events.push({ op: 'settle:host_launch_grants', values: query.values });
+          } else if (sql.includes('UPDATE execution_reservations')) {
+            events.push('release:execution_reservations');
           }
           return 1;
         },
@@ -133,6 +137,8 @@ test('reconcileReportedHostAgentSettlements fences attempt, inserts evidence, an
     'insert:evidence',
     'settle:host_agent_commands',
     'settle:host_launch_grants',
+    'settle:build_attempts',
+    'release:execution_reservations',
   ]);
   const evidenceInsert = events.find((e) => typeof e === 'object' && e.op === 'insert:evidence');
   assert.equal(evidenceInsert.values[1], cmdId);

@@ -301,6 +301,25 @@ async function settleReportedCancelCommandAtomically(
       `);
     }
 
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE build_attempts
+      SET "fencedAt" = CASE WHEN "launchGrantedAt" IS NOT NULL THEN COALESCE("fencedAt", ${now}) ELSE "fencedAt" END,
+          "terminationVerifiedAt" = COALESCE("terminationVerifiedAt", ${now}),
+          "settlementStatus" = 'SETTLED'::"RuntimeSettlementStatus",
+          version = version + 1
+      WHERE id = ${attempt.id}::uuid
+        AND "settlementStatus" <> 'SETTLED'::"RuntimeSettlementStatus"
+    `);
+
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE execution_reservations
+      SET status = 'RELEASED'::"ReservationStatus",
+          "releasedAt" = COALESCE("releasedAt", ${now}),
+          "evidenceRef" = COALESCE("evidenceRef", ${evRef})
+      WHERE "buildAttemptId" = ${attempt.id}::uuid
+        AND status IN ('RESERVED'::"ReservationStatus", 'CLAIMED'::"ReservationStatus")
+    `);
+
     return { idempotentReplay: false };
   });
 }

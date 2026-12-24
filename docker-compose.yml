@@ -47,6 +47,17 @@ x-backend-environment: &backend-environment
   AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
   AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
   AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+  ARTIFACT_STORAGE_ENABLED: ${ARTIFACT_STORAGE_ENABLED:-false}
+  ARTIFACT_STORAGE_BUCKET: ${ARTIFACT_STORAGE_BUCKET:-judge-artifacts}
+  ARTIFACT_STORAGE_REGION: ${ARTIFACT_STORAGE_REGION:-us-east-1}
+  ARTIFACT_STORAGE_ENDPOINT: ${ARTIFACT_STORAGE_ENDPOINT:-http://minio:9000}
+  ARTIFACT_STORAGE_PUBLIC_ENDPOINT: ${ARTIFACT_STORAGE_PUBLIC_ENDPOINT:-}
+  ARTIFACT_STORAGE_FORCE_PATH_STYLE: ${ARTIFACT_STORAGE_FORCE_PATH_STYLE:-true}
+  ARTIFACT_STORAGE_ACCESS_KEY_ID: ${ARTIFACT_STORAGE_ACCESS_KEY_ID:-}
+  ARTIFACT_STORAGE_SECRET_ACCESS_KEY: ${ARTIFACT_STORAGE_SECRET_ACCESS_KEY:-}
+  ARTIFACT_STORAGE_PRESIGN_TTL_SECONDS: ${ARTIFACT_STORAGE_PRESIGN_TTL_SECONDS:-300}
+  ARTIFACT_STORAGE_MAX_BYTES: ${ARTIFACT_STORAGE_MAX_BYTES:-67108864}
+  ARTIFACT_STORAGE_CONDITIONAL_WRITE: ${ARTIFACT_STORAGE_CONDITIONAL_WRITE:-false}
   SQS_ENDPOINT_URL: ""
   SQS_QUEUE_URL: ${SQS_QUEUE_URL:?Configure AWS SQS_QUEUE_URL in .env}
   RESULT_QUEUE_URL: ${RESULT_QUEUE_URL:?Configure AWS RESULT_QUEUE_URL in .env}
@@ -163,10 +174,25 @@ services:
       sandbox-worker:
         condition: service_healthy
 
+  minio:
+    image: ${MINIO_IMAGE:-cgr.dev/chainguard/minio:latest}
+    container_name: judge_minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-judge_minio_admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-judge_minio_secret_12345}
+    ports:
+      - "${MINIO_BIND_HOST:-0.0.0.0}:${MINIO_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio_data:/data
+
 volumes:
   postgres_data:
     name: ${POSTGRES_VOLUME_NAME:-judge-system-monorepo_postgres_data}
   redis_data:
+  minio_data:
 
 secrets:
   prisma_ca:

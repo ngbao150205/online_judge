@@ -234,3 +234,237 @@ export async function consumeHostLaunchGrant(principal: HostAgentPrincipal, gran
     return { replayed: false, receipt: receipt(consumed) };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 }
+
+type SettleInput = {
+  agentInstanceId: string;
+  hostBootId: string;
+  fencingEpoch: string;
+  evidenceDigestHex: string;
+  evidenceReference: string;
+  releaseReason: 'BUILD_COMPLETE' | 'BUILD_FAILED' | 'CANCELLED' | 'RECOVERY';
+};
+
+export async function settleHostLaunchGrant(
+  principal: HostAgentPrincipal,
+  grantId: string,
+  input: SettleInput,
+  settings: GrantSettings,
+) {
+  const epoch = positive(input.fencingEpoch);
+  const evDigest = Buffer.from(input.evidenceDigestHex.toLowerCase(), 'hex');
+  if (evDigest.length !== 32) return fail(400, 'REQUEST_INVALID');
+  const evRef = input.evidenceReference.trim();
+  if (!evRef) return fail(400, 'REQUEST_INVALID');
+
+  return settings.db.$transaction(async tx => {
+    const initial = (await tx.$queryRaw<Array<{
+      executionId: string;
+      buildJobId: string;
+      buildAttemptId: string;
+    }>>(Prisma.sql`
+      SELECT "executionId"::text AS "executionId",
+             "buildJobId"::text AS "buildJobId",
+             "buildAttemptId"::text AS "buildAttemptId"
+      FROM host_launch_grants
+      WHERE id = ${grantId}::uuid
+        AND "hostId" = ${principal.hostId}
+    `))[0];
+    if (!initial) return fail(404, 'GRANT_NOT_FOUND');
+
+    const now = await clock(tx);
+
+    const job = (await tx.$queryRaw<Array<{ id: string; executionId: string }>>(Prisma.sql`
+      SELECT id::text AS id, "executionId"::text AS "executionId"
+      FROM build_jobs
+      WHERE id = ${initial.buildJobId}::uuid
+      FOR SHARE
+    `))[0];
+    if (!job || job.executionId !== initial.executionId) return fail(409, 'GRANT_AUTHORITY_MISMATCH');
+
+    const attempt = (await tx.$queryRaw<Array<{
+      id: string;
+      buildJobId: string;
+      generation: bigint;
+      runtimeIdentity: string | null;
+      settlementStatus: string;
+      currentReservationId: string | null;
+    }>>(Prisma.sql`
+      SELECT id::text AS id,
+             "buildJobId"::text AS "buildJobId",
+             generation,
+             "runtimeIdentity",
+             "settlementStatus"::text AS "settlementStatus",
+             "currentReservationId"::text AS "currentReservationId"
+      FROM build_attempts
+      WHERE id = ${initial.buildAttemptId}::uuid
+      FOR UPDATE
+    `))[0];
+    if (!attempt || attempt.buildJobId !== initial.buildJobId) return fail(409, 'GRANT_AUTHORITY_MISMATCH');
+
+    const grant = (await tx.$queryRaw<Array<{
+      id: string;
+      executionId: string;
+      buildJobId: string;
+      buildAttemptId: string;
+      generation: bigint;
+      agentInstanceId: string | null;
+      hostBootId: string | null;
+      fencingEpoch: bigint | null;
+      status: string;
+      settlementEvidenceId: string | null;
+      stateVersion: bigint;
+    }>>(Prisma.sql`
+      SELECT id::text AS id,
+             "executionId"::text AS "executionId",
+             "buildJobId"::text AS "buildJobId",
+             "buildAttemptId"::text AS "buildAttemptId",
+             generation,
+             "agentInstanceId"::text AS "agentInstanceId",
+             "hostBootId"::text AS "hostBootId",
+             "fencingEpoch",
+             status::text AS status,
+             "settlementEvidenceId",
+             "stateVersion"
+      FROM host_launch_grants
+      WHERE id = ${grantId}::uuid
+        AND "hostId" = ${principal.hostId}
+      FOR UPDATE
+    `))[0];
+    if (!grant) return fail(404, 'GRANT_NOT_FOUND');
+
+    if (
+      grant.executionId !== initial.executionId ||
+      grant.buildJobId !== initial.buildJobId ||
+      grant.buildAttemptId !== initial.buildAttemptId ||
+      grant.generation !== attempt.generation ||
+      grant.agentInstanceId !== input.agentInstanceId ||
+      grant.hostBootId !== input.hostBootId ||
+      grant.fencingEpoch !== epoch
+    ) {
+      return fail(409, 'GRANT_AUTHORITY_MISMATCH');
+    }
+
+    if (grant.status === 'SETTLED') {
+      if (attempt.settlementStatus !== 'SETTLED') {
+        await tx.$executeRaw(Prisma.sql`
+          UPDATE build_attempts
+          SET "fencedAt" = COALESCE("fencedAt", ${now}),
+              "terminationVerifiedAt" = COALESCE("terminationVerifiedAt", ${now}),
+              "settlementStatus" = 'SETTLED'::"RuntimeSettlementStatus",
+              version = version + 1
+          WHERE id = ${attempt.id}::uuid
+            AND "settlementStatus" <> 'SETTLED'::"RuntimeSettlementStatus"
+        `);
+      }
+      await tx.$executeRaw(Prisma.sql`
+        UPDATE execution_reservations
+        SET status = 'RELEASED'::"ReservationStatus",
+            "releasedAt" = COALESCE("releasedAt", ${now}),
+            "evidenceRef" = COALESCE("evidenceRef", ${evRef})
+        WHERE "buildAttemptId" = ${attempt.id}::uuid
+          AND status IN ('RESERVED'::"ReservationStatus", 'CLAIMED'::"ReservationStatus")
+      `);
+      return {
+        replayed: true,
+        grantId: grant.id,
+        status: 'SETTLED',
+        settlementEvidenceId: grant.settlementEvidenceId,
+        stateVersion: grant.stateVersion.toString(),
+      };
+    }
+
+    if (grant.status !== 'CONSUMED' && grant.status !== 'CANCEL_REQUESTED') {
+      return fail(409, 'GRANT_NOT_SETTLEABLE');
+    }
+
+    let evidenceId = grant.settlementEvidenceId;
+    if (!evidenceId) {
+      const existing = (await tx.$queryRaw<Array<{ evidenceId: string }>>(Prisma.sql`
+        SELECT "evidenceId"
+        FROM runtime_settlement_evidence
+        WHERE "buildAttemptId" = ${attempt.id}::uuid
+          AND generation = ${attempt.generation}
+          AND settlement = 'SETTLED'::"RuntimeSettlementStatus"
+        ORDER BY "observedAt" ASC
+        LIMIT 1
+        FOR SHARE
+      `))[0];
+      if (existing) {
+        evidenceId = existing.evidenceId;
+      } else {
+        await tx.$executeRaw(Prisma.sql`
+          UPDATE build_attempts
+          SET "fencedAt" = COALESCE("fencedAt", ${now}),
+              "terminationVerifiedAt" = COALESCE("terminationVerifiedAt", ${now})
+          WHERE id = ${attempt.id}::uuid
+            AND ("fencedAt" IS NULL OR "terminationVerifiedAt" IS NULL)
+        `);
+        evidenceId = `grant-settle:${grant.id}`;
+        await tx.$executeRaw(Prisma.sql`
+          INSERT INTO runtime_settlement_evidence (
+            id, "evidenceId", "executionId", generation, "runtimeIdentity",
+            "buildAttemptId", "noLaunchVerified", "fencingVerified",
+            "terminationVerified", "resourceCleanupVerified",
+            "evidenceDigest", "evidenceRef", "observedAt", settlement
+          ) VALUES (
+            ${randomUUID()}::uuid,
+            ${evidenceId},
+            ${grant.executionId}::uuid,
+            ${attempt.generation},
+            ${attempt.runtimeIdentity},
+            ${attempt.id}::uuid,
+            FALSE,
+            TRUE,
+            TRUE,
+            TRUE,
+            ${evDigest},
+            ${evRef},
+            ${now},
+            'SETTLED'::"RuntimeSettlementStatus"
+          )
+          ON CONFLICT ("evidenceId") DO NOTHING
+        `);
+      }
+    }
+
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE host_launch_grants
+      SET status = 'SETTLED'::"HostLaunchGrantStatus",
+          "settledAt" = COALESCE("settledAt", ${now}),
+          "settlementEvidenceId" = COALESCE("settlementEvidenceId", ${evidenceId}),
+          "settlementEvidenceDigest" = COALESCE("settlementEvidenceDigest", ${evDigest}),
+          "settlementEvidenceReference" = COALESCE("settlementEvidenceReference", ${evRef}),
+          "stateVersion" = "stateVersion" + 1,
+          "updatedAt" = ${now}
+      WHERE id = ${grant.id}::uuid
+        AND "stateVersion" = ${grant.stateVersion}
+    `);
+
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE build_attempts
+      SET "fencedAt" = COALESCE("fencedAt", ${now}),
+          "terminationVerifiedAt" = COALESCE("terminationVerifiedAt", ${now}),
+          "settlementStatus" = 'SETTLED'::"RuntimeSettlementStatus",
+          version = version + 1
+      WHERE id = ${attempt.id}::uuid
+        AND "settlementStatus" <> 'SETTLED'::"RuntimeSettlementStatus"
+    `);
+
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE execution_reservations
+      SET status = 'RELEASED'::"ReservationStatus",
+          "releasedAt" = COALESCE("releasedAt", ${now}),
+          "evidenceRef" = COALESCE("evidenceRef", ${evRef})
+      WHERE "buildAttemptId" = ${attempt.id}::uuid
+        AND status IN ('RESERVED'::"ReservationStatus", 'CLAIMED'::"ReservationStatus")
+    `);
+
+    return {
+      replayed: false,
+      grantId: grant.id,
+      status: 'SETTLED',
+      settlementEvidenceId: evidenceId,
+      stateVersion: (grant.stateVersion + 1n).toString(),
+    };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+}

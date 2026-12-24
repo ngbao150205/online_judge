@@ -268,8 +268,12 @@ func makeWorkspaceInputResolver() hostagent.BuildInputWithWorkspaceResolver {
 		cleanSrc := filepath.Clean(req.SourceRelativePath)
 		plan := build.BuildPlan{
 			Executable:       "/usr/local/bin/g++",
-			Arguments:        []string{"-std=c++20", "-O2", "/workspace/" + cleanSrc, "-o", "/workspace/a.out"},
+			Arguments:        []string{"-std=c++20", "-O2", "/workspace/" + cleanSrc, "-o", "/workspace/solution"},
 			WorkingDirectory: "/workspace",
+			Artifact: build.ArtifactOutputSpec{
+				Kind:  "EXECUTABLE",
+				Paths: []string{"solution"},
+			},
 		}
 		if strings.Contains(strings.ToLower(req.ToolchainProfile), "python") {
 			plan = build.BuildPlan{

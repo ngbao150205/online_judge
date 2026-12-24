@@ -13,7 +13,7 @@ import {
   activateHostAgent, authorizeWorkspace, heartbeatHostAgent, HostAgentError,
   registerHostAgent, type HostAgentPrincipal, type HostAgentSettings,
 } from './registration.service.js';
-import { consumeHostLaunchGrant, issueHostLaunchGrant, type GrantSettings } from './launch-grant.service.js';
+import { consumeHostLaunchGrant, issueHostLaunchGrant, settleHostLaunchGrant, type GrantSettings } from './launch-grant.service.js';
 import { acknowledgeHostAgentCommand, pollHostAgentCommands, reportHostAgentCommandSettlement } from './command.service.js';
 import { reconcileReportedHostAgentSettlements } from './settlement-reconciler.js';
 import { parseStrictJson, StrictJsonError } from './strict-json.js';
@@ -48,6 +48,11 @@ const commandAckSchema = z.object({
 const commandSettlementReportSchema = z.object({
   agentInstanceId: CANONICAL_UUID, hostBootId: CANONICAL_UUID, fencingEpoch: POSITIVE_DECIMAL,
   evidenceDigestHex: HEX256, evidenceReference: OPAQUE.optional(),
+}).strict();
+const grantSettleSchema = z.object({
+  agentInstanceId: CANONICAL_UUID, hostBootId: CANONICAL_UUID, fencingEpoch: POSITIVE_DECIMAL,
+  evidenceDigestHex: HEX256, evidenceReference: OPAQUE,
+  releaseReason: z.enum(['BUILD_COMPLETE', 'BUILD_FAILED', 'CANCELLED', 'RECOVERY']),
 }).strict();
 const grantConsumeSchema = z.object({
   requestId: OPAQUE, agentInstanceId: CANONICAL_UUID, hostBootId: CANONICAL_UUID, fencingEpoch: POSITIVE_DECIMAL,
@@ -194,6 +199,11 @@ export async function createHostAgentPrivateServer(settings: PrivateHostAgentSer
       consumeGrantId = consumeMatch[1]!;
       paths[requestPath!] = { schema: grantConsumeSchema, run: (p, b) => consumeHostLaunchGrant(p, consumeGrantId!, b, settings.grantSettings!) };
     }
+    const settleMatch = requestPath?.match(/^\/internal\/host-agent\/v1\/launch-grants\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\/settle$/);
+    if (settleMatch && settings.grantSettings) {
+      const settleGrantId = settleMatch[1]!;
+      paths[requestPath!] = { schema: grantSettleSchema, run: (p, b) => settleHostLaunchGrant(p, settleGrantId, b, settings.grantSettings!) };
+    }
     const ackMatch = requestPath?.match(/^\/internal\/host-agent\/v1\/commands\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\/ack$/);
     if (ackMatch) {
       const ackCommandId = ackMatch[1]!;
@@ -214,7 +224,14 @@ export async function createHostAgentPrivateServer(settings: PrivateHostAgentSer
       return response(res, 200, { data: result });
     } catch (error) {
       if (error instanceof HostAgentError) return response(res, error.status, { error: error.code });
-      console.error(JSON.stringify({ level: 'error', event: 'host_agent_private_request_failed', code: 'HOST_AGENT_REQUEST_FAILED' }));
+      const errObj = error instanceof Error ? (error as Error & { code?: unknown }) : null;
+      console.error(JSON.stringify({
+        level: 'error',
+        event: 'host_agent_private_request_failed',
+        code: 'HOST_AGENT_REQUEST_FAILED',
+        errorName: errObj?.name ?? typeof error,
+        errorCode: typeof errObj?.code === 'string' ? errObj.code : undefined,
+      }));
       return response(res, 500, { error: 'HOST_AGENT_REQUEST_FAILED' });
     }
   });

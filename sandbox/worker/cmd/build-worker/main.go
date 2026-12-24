@@ -72,7 +72,13 @@ type attemptOutcome struct {
 	Renewals    uint64 `json:"renewals"`
 	WorkspaceID string `json:"workspaceId,omitempty"`
 	RunID       string `json:"runId,omitempty"`
-	BuildStatus string `json:"buildStatus,omitempty"`
+	BuildStatus       string `json:"buildStatus,omitempty"`
+	ArtifactID        string `json:"artifactId,omitempty"`
+	ArtifactSHA256    string `json:"artifactSha256,omitempty"`
+	ArtifactSizeBytes uint64 `json:"artifactSizeBytes,omitempty"`
+	ArtifactLifecycle string `json:"artifactLifecycle,omitempty"`
+	BuildJobStatus    string `json:"buildJobStatus,omitempty"`
+	ReportDisposition string `json:"reportDisposition,omitempty"`
 }
 
 func parseFlags() (config, attemptParams) {
@@ -424,7 +430,7 @@ func executeAttempt(
 				retErr = errors.Join(retErr, fmt.Errorf("generate ReleaseWorkspace requestId: %w", idErr))
 				return
 			}
-			relCtx, cancelRel := context.WithTimeout(context.Background(), 5*time.Second)
+			relCtx, cancelRel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancelRel()
 			if relErr := hostAgent.ReleaseWorkspace(relCtx, relReqID, identity, ws.WorkspaceID, releaseReason); relErr != nil {
 				retErr = errors.Join(retErr, fmt.Errorf("release workspace: %w", relErr))
@@ -519,7 +525,96 @@ func executeAttempt(
 			return attemptOutcome{}, err
 		}
 		outcome.BuildStatus = res.Status
-		if res.Status == "SUCCEEDED" {
+		if uploadTarget := inputResp.GetArtifactUpload(); uploadTarget != nil {
+			cfgMeta, metaErr := parseImmutableBuildConfig(inputResp.GetImmutableConfig())
+			if metaErr != nil {
+				return outcome, metaErr
+			}
+			outcome.ArtifactID = cfgMeta.Artifact.ArtifactID
+			completionEventID := fmt.Sprintf("build-result:%s:%d", attempt.attemptID, attempt.generation)
+			reportedStatus, reportedFailureCode := mapHostBuildStatus(res.Status, res.FailureCode)
+			reportReq := &workerv1.ReportBuildResultRequest{
+				Connection:              connection,
+				Attempt:                 ref,
+				RequestId:               fmt.Sprintf("bw-report-%s-g%d", attempt.attemptID, attempt.generation),
+				EventId:                 completionEventID,
+				LeaseId:                 claim.GetLeaseId(),
+				LeaseToken:              claim.GetLeaseToken(),
+				Status:                  reportedStatus,
+				FailureCode:             reportedFailureCode,
+				ArtifactId:              cfgMeta.Artifact.ArtifactID,
+				ArtifactVersion:         uint32(cfgMeta.Artifact.Version),
+				ObjectKey:               cfgMeta.Artifact.ObjectKey,
+				ManifestKey:             cfgMeta.Artifact.ManifestKey,
+				HostRunId:               run.RunID,
+				HostResultDigest:        res.ResultDigest,
+				HostArtifactDisposition: res.ArtifactDisposition,
+			}
+
+			var uploadErr error
+			if reportedStatus == workerv1.BuildResultStatus_BUILD_RESULT_SUCCEEDED {
+				stageArtifact := func() ([]byte, uint64, error) {
+					artBeginReqID, idErr := newUUIDv4()
+					if idErr != nil {
+						return nil, 0, fmt.Errorf("generate artifact BeginWorkspaceUse requestId: %w", idErr)
+					}
+					artLease, beginErr := hostAgent.BeginWorkspaceUse(workCtx, artBeginReqID, identity, ws.WorkspaceID, "ARTIFACT_STAGING")
+					if beginErr != nil {
+						return nil, 0, beginErr
+					}
+					defer func() {
+						artEndReqID, idErr := newUUIDv4()
+						if idErr != nil {
+							return
+						}
+						endCtx, cancelEnd := context.WithTimeout(context.Background(), 5*time.Second)
+						defer cancelEnd()
+						_ = hostAgent.EndWorkspaceUse(endCtx, artEndReqID, identity, ws.WorkspaceID, artLease.WorkspaceUseLeaseID)
+					}()
+					return uploadArtifactAndManifest(workCtx, ws.WorkerPath, cfgMeta, uploadTarget, completionEventID)
+				}
+				artSHA, artSize, stageErr := stageArtifact()
+				if stageErr != nil {
+					uploadErr = stageErr
+					reportReq.Status = workerv1.BuildResultStatus_BUILD_RESULT_SYSTEM_ERROR
+					reportReq.FailureCode = "ARTIFACT_UPLOAD_ERROR"
+					reportReq.RetryableHint = true
+					reportReq.Diagnostics = truncateDiagnostics(stageErr.Error(), 4096)
+				} else {
+					reportReq.ArtifactSha256 = artSHA
+					reportReq.ArtifactSizeBytes = artSize
+					outcome.ArtifactSHA256 = hex.EncodeToString(artSHA)
+					outcome.ArtifactSizeBytes = artSize
+				}
+			}
+
+			reportResp, reportErr := client.ReportBuildResult(workCtx, reportReq)
+			if reportErr != nil {
+				if uploadErr != nil {
+					return outcome, errors.Join(fmt.Errorf("artifact upload failed: %w", uploadErr), fmt.Errorf("report build result: %w", reportErr))
+				}
+				if cause := context.Cause(workCtx); cause != nil && !errors.Is(cause, context.Canceled) {
+					return outcome, cause
+				}
+				return outcome, fmt.Errorf("report build result: %w", reportErr)
+			}
+			outcome.ArtifactLifecycle = reportResp.GetArtifactLifecycle()
+			outcome.BuildJobStatus = reportResp.GetBuildJobStatus()
+			outcome.ReportDisposition = reportResp.GetDisposition().String()
+
+			if uploadErr != nil {
+				return outcome, fmt.Errorf("artifact upload failed: %w", uploadErr)
+			}
+			if reportResp.GetDisposition() != workerv1.MessageDisposition_ACCEPTED && reportResp.GetDisposition() != workerv1.MessageDisposition_DUPLICATE {
+				return outcome, fmt.Errorf("build result rejected: %s", reportResp.GetSafeErrorCode())
+			}
+			if reportedStatus == workerv1.BuildResultStatus_BUILD_RESULT_SUCCEEDED {
+				if reportResp.GetArtifactLifecycle() != "READY" {
+					return outcome, fmt.Errorf("backend did not mark artifact READY: %s", reportResp.GetSafeErrorCode())
+				}
+				releaseReason = "BUILD_COMPLETE"
+			}
+		} else if res.Status == "SUCCEEDED" {
 			releaseReason = "BUILD_COMPLETE"
 		}
 	}

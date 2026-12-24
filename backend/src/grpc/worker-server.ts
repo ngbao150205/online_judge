@@ -6,7 +6,8 @@ import protoLoader from '@grpc/proto-loader';
 import { env } from '../config/env.js';
 import { closeWorkerControlStreams, controlHandler, stopAcceptingWorkerRegistrations } from './worker-control.js';
 import type { RegistrationSettings } from './worker-registration.js';
-import { claimBuildAttempt, fetchBuildInput, renewBuildLease, unaryBuildHandler, type BuildControlSettings } from '../services/build/build-control.service.js';
+import { ArtifactStorageService, artifactStorageConfigFromEnv } from '../services/build/artifact-storage.service.js';
+import { claimBuildAttempt, fetchBuildInput, renewBuildLease, reportBuildResult, unaryBuildHandler, type BuildControlSettings } from '../services/build/build-control.service.js';
 
 const PROTO_PATH = path.resolve(process.cwd(), '../proto/judge/worker/v1/worker.proto');
 const MAX_FRAME_BYTES = 1024 * 1024;
@@ -33,12 +34,14 @@ export function workerGatewayHandlers(settings: RegistrationSettings, buildSetti
     tokenKeyVersion: buildSettings?.tokenKeyVersion ?? env.WORKER_BUILD_LEASE_HMAC_KEY_VERSION,
     maxSourceBytes: buildSettings?.maxSourceBytes ?? env.WORKER_BUILD_INPUT_MAX_SOURCE_BYTES,
     db: buildSettings?.db ?? settings.db,
+    artifactStorage: buildSettings?.artifactStorage,
   };
   return {
     control: controlHandler(settings), runtime: unimplementedBidi,
     claimBuildAttempt: unaryBuildHandler(claimBuildAttempt, buildControl),
     renewBuildLease: unaryBuildHandler(renewBuildLease, buildControl),
     fetchBuildInput: unaryBuildHandler(fetchBuildInput, buildControl),
+    reportBuildResult: unaryBuildHandler(reportBuildResult, buildControl),
     claimInteractiveSession: unimplementedUnary,
     renewInteractiveLease: unimplementedUnary,
   };
@@ -65,7 +68,15 @@ export async function startWorkerGrpcServer(): Promise<WorkerGrpcServerHandle> {
     trustDomain: env.WORKER_GRPC_TRUST_DOMAIN!, backendInstanceId,
     leaseSeconds: env.WORKER_GRPC_OWNER_LEASE_SECONDS,
   };
-  server.addService(packageRoot.judge.worker.v1.WorkerGateway.service, workerGatewayHandlers(settings));
+  const artifactStorage = env.ARTIFACT_STORAGE_ENABLED
+    ? new ArtifactStorageService(artifactStorageConfigFromEnv(env))
+    : undefined;
+  if (artifactStorage) {
+    void artifactStorage.ensureBucketExists().catch(error => {
+      console.warn('[WorkerGrpc] artifact bucket init deferred:', error instanceof Error ? error.message : 'unknown');
+    });
+  }
+  server.addService(packageRoot.judge.worker.v1.WorkerGateway.service, workerGatewayHandlers(settings, artifactStorage ? { artifactStorage } : undefined));
   const credentials = ServerCredentials.createSsl(rootCert, [{ cert_chain: serverCert, private_key: serverKey }], true);
   await new Promise<void>((resolve, reject) => {
     server.bindAsync(`${env.WORKER_GRPC_HOST}:${env.WORKER_GRPC_PORT}`, credentials, (error) => error ? reject(error) : resolve());
@@ -82,6 +93,7 @@ export async function startWorkerGrpcServer(): Promise<WorkerGrpcServerHandle> {
       stopAcceptingWorkerRegistrations();
       await closeWorkerControlStreams();
       await new Promise<void>((resolve, reject) => server.tryShutdown(error => error ? reject(error) : resolve()));
+      artifactStorage?.destroy();
     },
   };
 }
