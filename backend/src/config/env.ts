@@ -67,6 +67,7 @@ const environmentSchema = z.object({
   EXECUTION_POLICY_VERSION: z.string().trim().min(1).max(64).default('be-2.2-v1'),
   EXECUTION_CPP_IMAGE_DIGEST: optionalText,
   EXECUTION_PYTHON_IMAGE_DIGEST: optionalText,
+  EXECUTION_TARGET_PLATFORM: z.enum(['linux/amd64', 'linux/arm64']).default('linux/amd64'),
   SQS_QUEUE_URL: optionalUrl, RESULT_QUEUE_URL: optionalUrl,
   SQS_ENDPOINT_URL: optionalUrl,
   AWS_REGION: z.string().min(1).default('ap-southeast-1'),

@@ -29,6 +29,7 @@ export type AcceptanceSettings = {
   cppImageDigest?: string;
   pythonImageDigest?: string;
   buildMaxAttempts: number;
+  targetPlatform?: 'linux/amd64' | 'linux/arm64';
 };
 
 export function resolveCanonicalEnabled(
@@ -60,6 +61,7 @@ const defaultSettings = (
   cppImageDigest: env.EXECUTION_CPP_IMAGE_DIGEST,
   pythonImageDigest: env.EXECUTION_PYTHON_IMAGE_DIGEST,
   buildMaxAttempts: env.EXECUTION_BUILD_MAX_ATTEMPTS,
+  targetPlatform: env.EXECUTION_TARGET_PLATFORM,
 });
 
 type SafeAcceptedExecution = {
@@ -95,6 +97,14 @@ function selectedImageDigest(input: AcceptedExecutionInput, settings: Acceptance
   const value = input.language === 'cpp' ? settings.cppImageDigest : settings.pythonImageDigest;
   if (!value || !/^sha256:[a-f0-9]{64}$/i.test(value)) {
     throw new AppError(503, 'Toolchain của execution chưa được pin bằng image digest', 'EXECUTION_TOOLCHAIN_NOT_CONFIGURED');
+  }
+  return value;
+}
+
+function resolveTargetPlatform(settings: AcceptanceSettings): 'linux/amd64' | 'linux/arm64' {
+  const value = settings.targetPlatform ?? 'linux/amd64';
+  if (value !== 'linux/amd64' && value !== 'linux/arm64') {
+    throw new AppError(500, 'Platform mục tiêu của execution không hợp lệ', 'INVALID_TARGET_PLATFORM');
   }
   return value;
 }
@@ -252,6 +262,9 @@ export async function acceptExecutionRequest(
       options.canonicalEnabled ??
       options.settings?.canonicalEnabled ??
       defaults.canonicalEnabled,
+    targetPlatform:
+      options.settings?.targetPlatform ??
+      defaults.targetPlatform,
   };
   const requestDigest = digest({ type: input.type, problemId: input.problemId ?? null, language: input.language,
     sourceCode: input.sourceCode, customInput: input.type === 'PLAYGROUND' ? '' : null });
@@ -268,6 +281,8 @@ export async function acceptExecutionRequest(
   if (!settings.canonicalEnabled) throw new AppError(503, 'Execution canonical chưa được bật cho loại request này', 'CANONICAL_EXECUTION_DISABLED');
 
   const toolchainDigest = selectedImageDigest(input, settings);
+  const targetPlatform = resolveTargetPlatform(settings);
+  const targetArch = targetPlatform === 'linux/arm64' ? 'arm64' : 'amd64';
   return withExecutionTransaction(client, async tx => {
     const executionId = randomUUID();
     const receipt = await acceptRequestReceipt(tx, {
@@ -299,8 +314,8 @@ export async function acceptExecutionRequest(
     }))), 'utf8');
     if (snapshotBytes > settings.maxSnapshotBytes) throw new AppError(413, 'Snapshot testcase vượt giới hạn dung lượng', 'SNAPSHOT_TOO_LARGE');
 
-    const imageProfile = input.language === 'cpp' ? 'linux-amd64-cpp-gcc14' : 'linux-amd64-python312';
-    const abiProfile = input.language === 'cpp' ? 'gcc-14-linux-amd64' : 'python-3.12-linux-amd64';
+    const imageProfile = input.language === 'cpp' ? `linux-${targetArch}-cpp-gcc14` : `linux-${targetArch}-python312`;
+    const abiProfile = input.language === 'cpp' ? `gcc-14-linux-${targetArch}` : `python-3.12-linux-${targetArch}`;
     const timeLimitMs = problem?.timeLimit ?? 2000;
     const memoryLimitMiB = problem?.memoryLimit ?? 256;
     const acceptedAt = new Date();
@@ -354,7 +369,7 @@ export async function acceptExecutionRequest(
     await tx.buildAttempt.create({ data: { id: buildAttemptId, buildJobId, generation: 1n, settlementStatus: 'PENDING' } });
     await tx.executionArtifact.create({ data: {
       id: artifactId, executionId, buildAttemptId, version: 1, objectKey, manifestKey,
-      language: input.language, platform: 'linux/amd64', abiProfile,
+      language: input.language, platform: targetPlatform, abiProfile,
       toolchainDigest, runtimeDigest: toolchainDigest, lifecycle: 'BUILDING',
     } });
     await tx.buildJob.update({ where: { id: buildJobId }, data: { currentAttemptId: buildAttemptId, currentGeneration: 1n } });
@@ -364,7 +379,7 @@ export async function acceptExecutionRequest(
       payload: { schemaVersion: 1, eventId: `build-request:${buildAttemptId}:1`, eventType: 'BuildRequested',
         executionId, buildJobId, buildAttemptId, fencingGeneration: '1',
         sourceRef: `interactive-execution:${executionId}`, sourceDigest: Buffer.from(parent.sourceDigest).toString('hex'),
-        language: input.language, targetPlatform: 'linux/amd64', toolchainProfile: imageProfile,
+        language: input.language, targetPlatform, toolchainProfile: imageProfile,
         limits, deadlineAt: deadlineAt.toISOString(), artifactId, artifactVersion: 1, objectKey, manifestKey },
     });
     await tx.interactiveExecution.update({ where: { id: executionId }, data: { status: 'BUILDING' } });
