@@ -1,11 +1,11 @@
 # TASK 62.2-6 — Final Acceptance Record
 
-**Status:** `TASK_62.2-6B_INTEGRATION_COVERAGE_PREPARED` — `DATABASE_ACCEPTANCE_PENDING` — `TASK_62.2-6_FUNCTIONAL_ACCEPTANCE_PENDING`
+**Status:** `TASK_62.2-6_FINAL_ACCEPTANCE_PASS` — `DATABASE_ACCEPTANCE_PASS` — `MILESTONE_1_CLOSED` (see Sections 13-14)
 **Repository:** `backend-dev` at `e9f40524b39b5fee48fd7e94e8f887cb35118584`
 **Baseline checkpoint:** `/Users/nbao/62.2-6-checkpoints/62.2-6-20261217-182756-preimplementation`
 **TASK 62.2-6B checkpoint:** `/Users/nbao/62.2-6-checkpoints/62.2-6b-20261218-final`
 
-This record covers the preflight and source audit only. No TASK 62.2-6 implementation, schema change, or migration was made.
+Sections 1-8 preserve the preflight and source audit only; Sections 9 and 11-14 supersede them with implementation, Milestone 1 closure, and post-close verification.
 
 ## 1. Objective and scope
 
@@ -184,3 +184,10 @@ bash scripts/task-62.2-6b-postgres-acceptance.sh
 - **Disposable container cleanup:** `CLEANUP_REMOVED=kltn-m1-pg-20261222175032-70220`, `CLEANUP_REMOVED=kltn-m1-pg-bc6438361cc1a6d239b7d6ccd5c3846f`, `LEFTOVER_GATE3_CONTAINERS=NONE`; existing `judge_postgres` and `judge-system-monorepo-redis-1` remained `Up (healthy)`.
 - **Source integrity:** `sandbox/worker/cmd/fake-build-worker/main.go` restored from backup archive `judge-system-monorepo-working-tree.tar.gz` and tracked in Git so `backend/tests/migrations.integration.test.mjs:2093` remains reproducible. No `.env`, `*.key`, `.utm/`, or review tarballs tracked.
 - **Closure status:** `MILESTONE_1_CLOSED` (`TASK 62.2-7..10` already recorded as `PASS` in `docs/TASK_62.2-7_ACCEPTANCE.md` through `docs/TASK_62.2-10_ACCEPTANCE.md`).
+
+## 14. Post-close verification (2026-12-25 +07)
+
+- **Stage 3D commit:** `backend-dev @ 0688d57`.
+- **Isolated `test:migrations`:** `1/1` pass (`17240.5ms`, `ACCEPTANCE_RUN_ID=bf172004acaaf1bcf46b749f4d617cb9`, marker `# \# TASK_62.2-6B_JHLP2_COVERAGE_EXECUTED`).
+- **Isolated `test:redis`:** `1/1` pass (`1227.5ms`).
+- **Backend unit regression:** `npm --prefix backend test` passed (`tests 63, pass 61, fail 0, skipped 2`).
