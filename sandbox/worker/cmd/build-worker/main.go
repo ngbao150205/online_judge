@@ -323,46 +323,26 @@ func executeAttempt(
 		}
 	}
 
-	type renewResult struct {
-		seq uint64
-		err error
-	}
 	workCtx, cancelWork := context.WithCancelCause(ctx)
 	defer cancelWork(nil)
 	renewCtx, cancelRenew := context.WithCancel(ctx)
 	renewDone := make(chan renewResult, 1)
 	go func() {
 		defer close(renewDone)
-		ticker := time.NewTicker(renewInterval)
-		defer ticker.Stop()
-		var seq uint64
-		for {
-			select {
-			case <-renewCtx.Done():
-				renewDone <- renewResult{seq: seq}
-				return
-			case <-ticker.C:
-				seq++
-				_, renewErr := client.RenewBuildLease(renewCtx, &workerv1.RenewLeaseRequest{
-					Connection:      connection,
-					Attempt:         ref,
-					RequestId:       fmt.Sprintf("bw-renew-%s-%d", attempt.attemptID, seq),
-					LeaseId:         claim.GetLeaseId(),
-					LeaseToken:      claim.GetLeaseToken(),
-					RenewalSequence: seq,
-				})
-				if renewErr != nil {
-					if renewCtx.Err() != nil {
-						renewDone <- renewResult{seq: seq - 1}
-						return
-					}
-					cause := fmt.Errorf("renew build lease: %w", renewErr)
-					cancelWork(cause)
-					renewDone <- renewResult{seq: seq - 1, err: cause}
-					return
-				}
-			}
-		}
+		renewDone <- runLeaseRenewLoop(
+			renewCtx,
+			renewInterval,
+			connection,
+			ref,
+			attempt.attemptID,
+			claim.GetLeaseId(),
+			claim.GetLeaseToken(),
+			attempt.generation,
+			func(callCtx context.Context, req *workerv1.RenewLeaseRequest) (*workerv1.LeaseResponse, error) {
+				return client.RenewBuildLease(callCtx, req)
+			},
+			cancelWork,
+		)
 	}()
 	renewStopped := false
 	stopRenew := func() renewResult {
@@ -412,6 +392,7 @@ func executeAttempt(
 		SourceHash:  actualHash,
 	}
 
+	reportAccepted := false
 	backendInput := buildBackendInput(attempt, inputResp)
 	validatedInput, err := build.ValidateBuildInput(backendInput)
 	if err != nil {
@@ -639,6 +620,7 @@ func executeAttempt(
 					safeErrorCode: reportResp.GetSafeErrorCode(),
 				}
 			}
+			reportAccepted = true
 			if reportedStatus == workerv1.BuildResultStatus_BUILD_RESULT_SUCCEEDED {
 				if reportResp.GetArtifactLifecycle() != "READY" {
 					return outcome, &attemptOutcomeReportedError{
@@ -657,7 +639,11 @@ func executeAttempt(
 	rr := stopRenew()
 	outcome.Renewals = rr.seq
 	if rr.err != nil {
-		return attemptOutcome{}, rr.err
+		if reportAccepted {
+			fmt.Fprintf(os.Stderr, "build-worker: ignoring post-report lease renewal error attemptId=%s: %v\n", attempt.attemptID, rr.err)
+		} else {
+			return attemptOutcome{}, rr.err
+		}
 	}
 	return outcome, nil
 }
