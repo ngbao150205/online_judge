@@ -88,22 +88,32 @@ test('result aggregation is deterministic, owner-scoped and idempotent', async t
 });
 
 test('accepted final result updates solved progress exactly once', async t => {
-  const submission = { id: submissionId, userId, problemId: userId, status: 'PENDING', totalTestcases: 1 };
+  const submission = { id: submissionId, userId, problemId: userId, status: 'PENDING', totalTestcases: 1, createdAt: new Date(100) };
+  const newer = { id: 'newer-accepted', status: 'ACCEPTED', createdAt: new Date(200) };
   const row = { id: 'row', status: 'PENDING', executionTime: 0, errorLog: null };
-  let progress;
+  const upserts = [];
+  const updates = [];
   stub(t, prisma, '$transaction', async callback => callback({
     outboxJob: { updateMany: async () => ({ count: 0 }) },
     $queryRaw: async () => [],
-    submission: { findUnique: async () => submission, update: async query => Object.assign(submission, query.data) },
+    submission: {
+      findUnique: async () => submission,
+      update: async query => Object.assign(submission, query.data),
+      findFirst: async query => [submission, newer]
+        .filter(item => item.status === query.where.status)
+        .sort((x, y) => (x.createdAt - y.createdAt) * (query.orderBy[0].createdAt === 'asc' ? 1 : -1))[0],
+    },
     submissionResult: { findFirst: async () => row, update: async query => Object.assign(row, query.data), findMany: async () => [row] },
     roadmapProblem: { findMany: async () => [{ roadmapId: userId }] },
-    roadmapProgress: { upsert: async query => { progress = query; } },
+    roadmapProgress: { upsert: async query => { upserts.push(query); }, update: async query => { updates.push(query); } },
   }));
   await applySubmissionResult({ submissionId, testcaseId, status: 'AC' });
+  await applySubmissionResult({ submissionId, testcaseId, status: 'AC' });
   assert.equal(submission.status, 'ACCEPTED');
-  assert.equal(progress.update.isSolved, true);
-  assert.equal(progress.update.lastSubmissionId, submissionId);
-  assert.deepEqual(progress.update.attemptCount, { increment: 1 });
+  assert.equal(upserts.length, 1);
+  assert.deepEqual(upserts[0].update.attemptCount, { increment: 1 });
+  assert.equal(updates.length, 1);
+  assert.deepEqual(updates[0].data, { isSolved: true, solvedAt: new Date(100), lastSubmissionId: 'newer-accepted' });
 });
 
 test('run access rejects another owner and expired metadata', async t => {
