@@ -88,7 +88,7 @@ test('BE-2.1 migrations preserve legacy data and enforce persistence primitives'
   for (const variable of ['DOCKER_HOST', 'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH', 'DOCKER_API_VERSION', 'DOCKER_CONFIG']) {
     assert.equal(process.env[variable], undefined, `${variable} must not override the approved Docker context`);
   }
-  assert.equal(postgresTestImage, 'sha256:4d19eae3dfa404d597863062ea78fcf2874839e43ea13b5e04716d57aa081c2c',
+  assert.equal(postgresTestImage, 'sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1',
     'integration test must use the verified local PostgreSQL image ID');
   const container = `judge-be21-${acceptanceRunId}-${randomUUID().replaceAll('-', '').slice(0, 8)}`;
   const docker = (...args) => execFileSync('docker', ['--context', 'desktop-linux', ...args], { encoding: 'utf8', timeout: 30000 });
