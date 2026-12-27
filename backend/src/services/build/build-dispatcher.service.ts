@@ -195,6 +195,7 @@ export async function reclaimExpiredBuildLeases(
       SELECT id, "hostId", status
       FROM host_launch_grants
       WHERE "buildAttemptId" = ba.id
+        AND generation = ba.generation
       ORDER BY "createdAt" DESC
       LIMIT 1
     ) g ON TRUE
@@ -215,9 +216,12 @@ export async function reclaimExpiredBuildLeases(
       const outcome = await db.$transaction(async (tx) => {
         const fencedRows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
           UPDATE build_attempts
-          SET "fencedAt" = NOW(),
+          SET "fencedAt" = clock_timestamp(),
               version = version + 1
           WHERE id = ${candidate.buildAttemptId}::uuid
+            AND generation = ${candidate.generation}
+            AND "leaseUntil" IS NOT NULL
+            AND "leaseUntil" <= clock_timestamp()
             AND "fencedAt" IS NULL
             AND "completedAt" IS NULL
           RETURNING id::text AS id
@@ -228,27 +232,27 @@ export async function reclaimExpiredBuildLeases(
         }
 
         let enqueued = false;
-        if (candidate.hostId && candidate.grantId && candidate.grantStatus !== 'SETTLED') {
-          if (candidate.grantStatus !== 'CANCEL_REQUESTED') {
-            await tx.$queryRaw(Prisma.sql`
-              UPDATE host_launch_grants
-              SET status = 'CANCEL_REQUESTED'::"HostLaunchGrantStatus",
-                  "cancelRequestedAt" = COALESCE("cancelRequestedAt", clock_timestamp()),
-                  "stateVersion" = "stateVersion" + 1,
-                  "updatedAt" = clock_timestamp()
-              WHERE id = ${candidate.grantId}::uuid
-                AND status <> 'SETTLED'::"HostLaunchGrantStatus"
-                AND status <> 'CANCEL_REQUESTED'::"HostLaunchGrantStatus"
-            `);
-          }
+        const transitionedGrants = await tx.$queryRaw<Array<{ id: string; hostId: string }>>(Prisma.sql`
+          UPDATE host_launch_grants
+          SET status = 'CANCEL_REQUESTED'::"HostLaunchGrantStatus",
+              "cancelRequestedAt" = COALESCE("cancelRequestedAt", clock_timestamp()),
+              "stateVersion" = "stateVersion" + 1,
+              "updatedAt" = clock_timestamp()
+          WHERE "buildAttemptId" = ${candidate.buildAttemptId}::uuid
+            AND generation = ${candidate.generation}
+            AND status IN ('ISSUED'::"HostLaunchGrantStatus", 'CONSUMED'::"HostLaunchGrantStatus")
+          RETURNING id::text AS id, "hostId"
+        `);
 
+        if (transitionedGrants.length > 0) {
+          const grant = transitionedGrants[0]!;
           const cancelResult = await enqueueCancelBuildCommand(tx, {
-            hostId: candidate.hostId,
+            hostId: grant.hostId,
             executionId: candidate.executionId,
             buildJobId: candidate.buildJobId,
             buildAttemptId: candidate.buildAttemptId,
             generation: candidate.generation,
-            grantId: candidate.grantId,
+            grantId: grant.id,
             cancellationId: `lease-expired:${candidate.buildAttemptId}:g${candidate.generation.toString()}`,
             cancellationReason,
           });
