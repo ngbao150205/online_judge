@@ -80,6 +80,9 @@ func (d DockerRuntime) CreateContainer(
 		"--cap-drop",
 		"ALL",
 
+		"--user",
+		"1000:1000",
+
 		// =================================================
 		// READ ONLY ROOT FILESYSTEM
 		// =================================================
@@ -101,10 +104,10 @@ func (d DockerRuntime) CreateContainer(
 		// TEMP STORAGE
 		// =================================================
 		"--tmpfs",
-		"/workspace:rw,exec,uid=1000,gid=1000,mode=1777",
+		"/workspace:rw,exec,uid=1000,gid=1000,mode=1777,size=64m",
 
 		"--tmpfs",
-		"/tmp:rw,exec,uid=1000,gid=1000,mode=1777",
+		"/tmp:rw,exec,uid=1000,gid=1000,mode=1777,size=64m",
 
 		// =================================================
 		// SOURCE CODE is streamed after start; no host bind mount.
