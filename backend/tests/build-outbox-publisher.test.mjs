@@ -99,6 +99,30 @@ async function importWithEnvDefaults(specifier) {
   }
 }
 
+test('readEnvironment fails closed when EXECUTION_BUILD_MAX_ATTEMPTS is not 1', async () => {
+  const { readEnvironment } = await importWithEnvDefaults('../dist/src/config/env.js');
+  const base = {
+    DATABASE_URL: 'postgresql://test:test@127.0.0.1:5432/test',
+    JWT_SECRET: 'secret',
+    SQS_QUEUE_URL: 'https://sqs.ap-southeast-1.amazonaws.com/123456789012/legacy-jobs',
+    RESULT_QUEUE_URL: 'https://sqs.ap-southeast-1.amazonaws.com/123456789012/legacy-results',
+  };
+
+  assert.equal(readEnvironment(base).EXECUTION_BUILD_MAX_ATTEMPTS, 1);
+  assert.equal(readEnvironment({ ...base, EXECUTION_BUILD_MAX_ATTEMPTS: '1' }).EXECUTION_BUILD_MAX_ATTEMPTS, 1);
+  assert.throws(
+    () => readEnvironment({ ...base, EXECUTION_BUILD_MAX_ATTEMPTS: '2' }),
+    /EXECUTION_BUILD_MAX_ATTEMPTS/,
+  );
+  assert.throws(
+    () => readEnvironment({ ...base, EXECUTION_BUILD_MAX_ATTEMPTS: '4' }),
+    /EXECUTION_BUILD_MAX_ATTEMPTS/,
+  );
+  assert.throws(
+    () => readEnvironment({ ...base, EXECUTION_BUILD_MAX_ATTEMPTS: '' }),
+  );
+});
+
 test('readEnvironment enforces fail-closed Build Outbox configuration', async () => {
   const { readEnvironment } = await importWithEnvDefaults('../dist/src/config/env.js');
   const base = {

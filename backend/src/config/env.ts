@@ -176,6 +176,11 @@ export function readEnvironment(input: NodeJS.ProcessEnv = process.env) {
   if (parsed.data.BUILD_OUTBOX_LEASE_SECONDS * 1000 <= parsed.data.BUILD_OUTBOX_SEND_TIMEOUT_MS) {
     throw new Error('Cấu hình môi trường không hợp lệ: BUILD_OUTBOX_LEASE_SECONDS phải lớn hơn BUILD_OUTBOX_SEND_TIMEOUT_MS');
   }
+  // Fail-closed: reportBuildResult currently transitions FAILED without decrementing retryBudget
+  // or creating a follow-up BuildAttempt, which would retain admission quota indefinitely when > 1.
+  if (parsed.data.EXECUTION_BUILD_MAX_ATTEMPTS !== 1) {
+    throw new Error('Cấu hình môi trường không hợp lệ: EXECUTION_BUILD_MAX_ATTEMPTS chỉ hỗ trợ giá trị 1 cho tới khi hoàn thiện auto-retry BuildAttempt');
+  }
   if (parsed.data.BUILD_OUTBOX_PUBLISHER_ENABLED) {
     if (!parsed.data.BUILD_COMMAND_QUEUE_URL) {
       throw new Error('Cấu hình môi trường không hợp lệ: BUILD_COMMAND_QUEUE_URL');
