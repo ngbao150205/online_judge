@@ -3,7 +3,7 @@ import type { OutboxJob, Prisma } from '@prisma/client';
 import prisma from '../config/db.js';
 import { sendJudgeJob } from './judge-queue.service.js';
 import type { JudgeJob } from '../types/execution.js';
-import { recordFinalizedAttempt } from './submission/progress.service.js';
+
 import { env } from '../config/env.js';
 
 export async function finalizeSystemError(        //Hàm này sử dụng khi. submission k thể hoàn thành quá trình chấm vì lỗi hệ thống, đưa trạng thái subbmission về trạng thái kết thúc System error.
@@ -46,7 +46,7 @@ export async function finalizeSystemError(        //Hàm này sử dụng khi. s
     } 
   });
 
-  await recordFinalizedAttempt(tx, submission, false);
+  // SYSTEM_ERROR không tính attemptCount (BE-1.3.6).
 }
 
 export async function dispatchOutboxBatch(signal?: AbortSignal) {

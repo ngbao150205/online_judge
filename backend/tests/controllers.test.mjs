@@ -198,15 +198,13 @@ test('actual controllers delegate business logic and preserve execution/submissi
             testcase: { orderIndex: 1, isHidden: false, inputData: 'public-input' } },
         ] };
       });
-      const incomplete = await request('GET', `/submissions/${submissionId}`);
-      assert.equal(incomplete.data.data.passed, 1);
-      assert.deepEqual(incomplete.data.data.results.map(item => item.testcaseId), ['a', 'b']);
-      assert.equal(incomplete.data.data.results[1].input, null);
-      assert.equal(incomplete.data.data.results[1].output, null);
-      assert.equal(incomplete.data.data.results[1].errorLog, null);
-      accepted = true;
-      const complete = await request('GET', `/submissions/${submissionId}`);
-      assert.equal(complete.data.data.results[1].input, 'hidden-input');
+      for (const [state, passed] of [[false, 1], [true, 2]]) {
+        accepted = state;
+        const response = await request('GET', `/submissions/${submissionId}`);
+        assert.equal(response.data.data.passed, passed);
+        assert.deepEqual(response.data.data.results.map(item => item.testcaseId), ['a']);
+        assert.ok(!JSON.stringify(response.data).includes('hidden-'));
+      }
     });
 
     await t.test('history remains owner-scoped and returns existing pagination/counts', async t => {

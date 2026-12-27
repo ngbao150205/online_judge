@@ -18,15 +18,12 @@ export async function getSubmissionDetailService(userId: string, id: string) {
         throw new AppError(404, 'Không tìm thấy bài nộp', 'SUBMISSION_NOT_FOUND');
     const completed = submission.results.filter(item => item.status !== TestcaseStatus.PENDING).length;
     const passed = submission.results.filter(item => item.status === TestcaseStatus.AC).length;
-    // Preserve existing visibility policy: hidden details are visible after all tests pass.
-    const allPassed = completed === submission.totalTestcases && passed === submission.totalTestcases;
-    const results = [...submission.results]
+    // BE-1.3.6 mục 7: không trả dữ liệu của hidden test, kể cả khi all AC.
+    const results = submission.results
+        .filter(item => item.testcase.isHidden === false)
         .sort((a, b) => a.testcase.orderIndex - b.testcase.orderIndex || a.testcaseId.localeCompare(b.testcaseId))
-        .map(({ testcase, errorLog, output, ...item }, index) => ({
-        ...item, number: index + 1, isHidden: testcase.isHidden,
-        input: allPassed || !testcase.isHidden ? testcase.inputData : null,
-        output: allPassed || !testcase.isHidden ? output : null,
-        errorLog: allPassed || !testcase.isHidden ? errorLog : null,
+        .map(({ testcase, ...item }, index) => ({
+        ...item, number: index + 1, isHidden: false, input: testcase.inputData,
     }));
     return { ...submission, results, completed, passed, failed: completed - passed };
 }

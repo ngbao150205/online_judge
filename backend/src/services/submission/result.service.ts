@@ -128,6 +128,7 @@ export async function applySubmissionResult(result: JudgeResult): Promise<void> 
         });
         await tx.outboxJob.updateMany({ where: { submissionId, sentAt: null, cancelledAt: null },
             data: { cancelledAt: new Date(), leaseUntil: null, leaseToken: null } });
-        await recordFinalizedAttempt(tx, submission, finalStatus === SubmissionStatus.ACCEPTED);
+        if (finalStatus !== SubmissionStatus.SYSTEM_ERROR)
+            await recordFinalizedAttempt(tx, submission, finalStatus === SubmissionStatus.ACCEPTED);
     });
 }

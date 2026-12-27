@@ -7,6 +7,7 @@ const aliases: Record<string, TestcaseStatus> = {
   MLE: TestcaseStatus.MLE, MEMORY_LIMIT_EXCEEDED: TestcaseStatus.MLE,
   RE: TestcaseStatus.RE, RTE: TestcaseStatus.RE, RUNTIME_ERROR: TestcaseStatus.RE,
   CE: TestcaseStatus.CE, COMPILE_ERROR: TestcaseStatus.CE,
+  OLE: TestcaseStatus.RE, OUTPUT_LIMIT_EXCEEDED: TestcaseStatus.RE,
 };
 export function mapToTestcaseStatus(raw: string): TestcaseStatus {
   return Object.hasOwn(aliases, raw) ? aliases[raw] : TestcaseStatus.SYSTEM_ERROR;
