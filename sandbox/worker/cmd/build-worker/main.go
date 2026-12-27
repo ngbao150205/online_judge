@@ -31,24 +31,30 @@ import (
 )
 
 type config struct {
-	target              string
-	serverName          string
-	caFile              string
-	certFile            string
-	keyFile             string
-	hostAgentSocket     string
-	hostAgentTimeout    time.Duration
-	workerID            string
-	bootID              string
-	hostID              string
-	profile             string
-	capability          string
-	maxSlots            uint64
-	leaseRenewInterval  time.Duration
-	shutdownTimeout     time.Duration
-	quotaPolicy         string
-	workspaceQuotaBytes int64
-	resourcePolicyID    string
+	target               string
+	serverName           string
+	caFile               string
+	certFile             string
+	keyFile              string
+	hostAgentSocket      string
+	hostAgentTimeout     time.Duration
+	workerID             string
+	bootID               string
+	hostID               string
+	profile              string
+	capability           string
+	maxSlots             uint64
+	leaseRenewInterval   time.Duration
+	shutdownTimeout      time.Duration
+	quotaPolicy          string
+	workspaceQuotaBytes  int64
+	resourcePolicyID     string
+	sqsQueueURL          string
+	sqsEndpointURL       string
+	awsRegion            string
+	sqsWaitTimeSeconds   int
+	sqsVisibilityTimeout int
+	sqsMaxBackoff        time.Duration
 }
 
 type attemptParams struct {
@@ -63,15 +69,15 @@ type attemptParams struct {
 }
 
 type attemptOutcome struct {
-	ExecutionID string `json:"executionId"`
-	BuildJobID  string `json:"buildJobId"`
-	AttemptID   string `json:"attemptId"`
-	Generation  uint64 `json:"generation"`
-	LeaseID     string `json:"leaseId"`
-	SourceHash  string `json:"sourceHash"`
-	Renewals    uint64 `json:"renewals"`
-	WorkspaceID string `json:"workspaceId,omitempty"`
-	RunID       string `json:"runId,omitempty"`
+	ExecutionID       string `json:"executionId"`
+	BuildJobID        string `json:"buildJobId"`
+	AttemptID         string `json:"attemptId"`
+	Generation        uint64 `json:"generation"`
+	LeaseID           string `json:"leaseId"`
+	SourceHash        string `json:"sourceHash"`
+	Renewals          uint64 `json:"renewals"`
+	WorkspaceID       string `json:"workspaceId,omitempty"`
+	RunID             string `json:"runId,omitempty"`
 	BuildStatus       string `json:"buildStatus,omitempty"`
 	ArtifactID        string `json:"artifactId,omitempty"`
 	ArtifactSHA256    string `json:"artifactSha256,omitempty"`
@@ -103,6 +109,12 @@ func parseFlags() (config, attemptParams) {
 	flag.StringVar(&cfg.quotaPolicy, "quota-policy", "default", "Host Agent workspace quota policy")
 	flag.Int64Var(&cfg.workspaceQuotaBytes, "workspace-quota-bytes", 134217728, "Requested Btrfs workspace quota in bytes")
 	flag.StringVar(&cfg.resourcePolicyID, "resource-policy-id", "default", "Host Agent resource policy ID")
+	flag.StringVar(&cfg.sqsQueueURL, "sqs-queue-url", "", "Standard SQS Build Command queue URL (defaults to BUILD_COMMAND_QUEUE_URL when not running single-shot)")
+	flag.StringVar(&cfg.sqsEndpointURL, "sqs-endpoint-url", envOrDefault("SQS_ENDPOINT_URL", ""), "Optional SQS endpoint URL override")
+	flag.StringVar(&cfg.awsRegion, "aws-region", envOrDefault("AWS_REGION", "ap-southeast-1"), "AWS region for Build Command SQS consumer")
+	flag.IntVar(&cfg.sqsWaitTimeSeconds, "sqs-wait-time-seconds", 20, "SQS long-poll wait time seconds (0-20)")
+	flag.IntVar(&cfg.sqsVisibilityTimeout, "sqs-visibility-timeout", 60, "SQS message visibility timeout seconds (15-43200)")
+	flag.DurationVar(&cfg.sqsMaxBackoff, "sqs-max-backoff", 60*time.Second, "Maximum retry visibility backoff for Build Command SQS consumer")
 
 	flag.StringVar(&attempt.executionID, "execution-id", "", "Optional single-shot execution ID")
 	flag.StringVar(&attempt.buildJobID, "build-job-id", "", "Optional single-shot build job ID")
@@ -114,6 +126,9 @@ func parseFlags() (config, attemptParams) {
 	flag.StringVar(&attempt.expectedSHA256, "expected-sha256", "", "Expected source SHA-256 hex")
 
 	flag.Parse()
+	if strings.TrimSpace(cfg.sqsQueueURL) == "" && !hasSingleShotAttemptFlags(attempt) {
+		cfg.sqsQueueURL = envOrDefault("BUILD_COMMAND_QUEUE_URL", "")
+	}
 	return cfg, attempt
 }
 
@@ -154,6 +169,9 @@ func validateConfig(cfg config) error {
 	}
 	if cfg.workspaceQuotaBytes <= 0 {
 		return errors.New("--workspace-quota-bytes must be greater than 0")
+	}
+	if err := validateSQSConfig(cfg); err != nil {
+		return err
 	}
 	return nil
 }
@@ -299,7 +317,10 @@ func executeAttempt(
 		return attemptOutcome{}, fmt.Errorf("claim build attempt: %w", err)
 	}
 	if claim.GetDisposition() != workerv1.ClaimDisposition_CLAIMED || claim.GetLeaseId() == "" || claim.GetLeaseToken() == "" {
-		return attemptOutcome{}, fmt.Errorf("build claim rejected: %s", claim.GetSafeErrorCode())
+		return attemptOutcome{}, &claimRejectedError{
+			disposition:   claim.GetDisposition(),
+			safeErrorCode: claim.GetSafeErrorCode(),
+		}
 	}
 
 	type renewResult struct {
@@ -603,14 +624,28 @@ func executeAttempt(
 			outcome.ReportDisposition = reportResp.GetDisposition().String()
 
 			if uploadErr != nil {
+				if reportResp.GetDisposition() == workerv1.MessageDisposition_ACCEPTED || reportResp.GetDisposition() == workerv1.MessageDisposition_DUPLICATE {
+					return outcome, &attemptOutcomeReportedError{
+						disposition:   reportResp.GetDisposition(),
+						safeErrorCode: reportResp.GetSafeErrorCode(),
+						err:           fmt.Errorf("artifact upload failed: %w", uploadErr),
+					}
+				}
 				return outcome, fmt.Errorf("artifact upload failed: %w", uploadErr)
 			}
 			if reportResp.GetDisposition() != workerv1.MessageDisposition_ACCEPTED && reportResp.GetDisposition() != workerv1.MessageDisposition_DUPLICATE {
-				return outcome, fmt.Errorf("build result rejected: %s", reportResp.GetSafeErrorCode())
+				return outcome, &reportRejectedError{
+					disposition:   reportResp.GetDisposition(),
+					safeErrorCode: reportResp.GetSafeErrorCode(),
+				}
 			}
 			if reportedStatus == workerv1.BuildResultStatus_BUILD_RESULT_SUCCEEDED {
 				if reportResp.GetArtifactLifecycle() != "READY" {
-					return outcome, fmt.Errorf("backend did not mark artifact READY: %s", reportResp.GetSafeErrorCode())
+					return outcome, &attemptOutcomeReportedError{
+						disposition:   reportResp.GetDisposition(),
+						safeErrorCode: reportResp.GetSafeErrorCode(),
+						err:           fmt.Errorf("backend did not mark artifact READY: %s", reportResp.GetSafeErrorCode()),
+					}
 				}
 				releaseReason = "BUILD_COMPLETE"
 			}
@@ -631,6 +666,9 @@ func run() error {
 	cfg, attempt := parseFlags()
 	if err := validateConfig(cfg); err != nil {
 		return err
+	}
+	if strings.TrimSpace(cfg.sqsQueueURL) != "" && hasSingleShotAttemptFlags(attempt) {
+		return errors.New("cannot combine single-shot attempt flags with --sqs-queue-url")
 	}
 
 	tlsConfig, err := loadTLSConfig(cfg.caFile, cfg.certFile, cfg.keyFile, cfg.serverName)
@@ -858,6 +896,56 @@ func run() error {
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(outcome)
+	}
+
+	if strings.TrimSpace(cfg.sqsQueueURL) != "" {
+		hostAgent, err := newHostAgentClient(cfg.hostAgentSocket, cfg.workerID, cfg.hostAgentTimeout)
+		if err != nil {
+			stopControl("")
+			return err
+		}
+		sqsClient, err := newBuildCommandSQSClient(ctx, cfg)
+		if err != nil {
+			stopControl("")
+			return err
+		}
+		consumer := newBuildSQSConsumer(sqsClient, sqsConsumerConfig{
+			queueURL:          cfg.sqsQueueURL,
+			profile:           cfg.profile,
+			waitTimeSeconds:   int32(cfg.sqsWaitTimeSeconds),
+			visibilityTimeout: int32(cfg.sqsVisibilityTimeout),
+			maxBackoff:        cfg.sqsMaxBackoff,
+		}, func(attemptCtx context.Context, a attemptParams) (attemptOutcome, error) {
+			atomic.StoreUint32(&activeSlots, 1)
+			defer atomic.StoreUint32(&activeSlots, 0)
+			return executeAttempt(
+				attemptCtx,
+				client,
+				hostAgent,
+				cfg.bootID,
+				ack.GetConnection(),
+				a,
+				cfg.leaseRenewInterval,
+				cfg.quotaPolicy,
+				cfg.workspaceQuotaBytes,
+				cfg.resourcePolicyID,
+			)
+		})
+		fmt.Fprintf(os.Stderr, "build-worker: sqs consumer enabled (profile=%s, wait=%ds, visibility=%ds)\n", cfg.profile, cfg.sqsWaitTimeSeconds, cfg.sqsVisibilityTimeout)
+		runErr := consumer.Run(hbCtx)
+		cause := context.Cause(hbCtx)
+		drainReason := ""
+		if ctx.Err() != nil {
+			drainReason = "GRACEFUL_SHUTDOWN"
+		}
+		stopControl(drainReason)
+		if ctx.Err() == nil && cause != nil && !errors.Is(cause, context.Canceled) {
+			return cause
+		}
+		if runErr != nil && !errors.Is(runErr, context.Canceled) {
+			return runErr
+		}
+		return nil
 	}
 
 	<-hbCtx.Done()
