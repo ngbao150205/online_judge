@@ -12,9 +12,27 @@ const abort = new AbortController();
 if (env.HOST_AGENT_PERMIT_CRYPTO_ENABLED) loadHostPermitCryptoConfig(env);
 const workerGrpc = await startWorkerGrpcServer();
 const hostAgentPrivate = await startHostAgentPrivateServer();
-const buildDispatcherLoop = process.env.BUILD_DISPATCHER_ENABLED === 'true'
-  ? startBuildDispatcherLoop()
+const buildDispatcherLoop = (env.BUILD_DISPATCHER_ENABLED || env.BUILD_OUTBOX_PUBLISHER_ENABLED)
+  ? startBuildDispatcherLoop({
+      enableDispatchScan: env.BUILD_DISPATCHER_ENABLED,
+      enableReclaim: env.BUILD_DISPATCHER_ENABLED,
+      ...(env.BUILD_OUTBOX_PUBLISHER_ENABLED
+        ? {
+            outboxPublisher: {
+              enabled: true,
+              queueUrl: env.BUILD_COMMAND_QUEUE_URL!,
+              batchSize: env.BUILD_OUTBOX_BATCH_SIZE,
+              leaseSeconds: env.BUILD_OUTBOX_LEASE_SECONDS,
+              sendTimeoutMs: env.BUILD_OUTBOX_SEND_TIMEOUT_MS,
+              maxBackoffSeconds: env.BUILD_OUTBOX_MAX_BACKOFF_SECONDS,
+            },
+          }
+        : {}),
+    })
   : null;
+if (buildDispatcherLoop) {
+  console.info(`[API] Build loop enabled (dispatcher=${env.BUILD_DISPATCHER_ENABLED}, outboxPublisher=${env.BUILD_OUTBOX_PUBLISHER_ENABLED}).`);
+}
 const server = createApp({ workerGrpcReady: () => workerGrpc.ready }).listen(env.PORT, () => console.info(`[API] Listening on http://localhost:${env.PORT}`));
 let stopping = false;
 const worker = env.RESULT_WORKER_ENABLED ? Promise.all([runResultWorker(abort.signal), runMaintenanceWorker(abort.signal)]) : Promise.resolve();
@@ -30,7 +48,7 @@ async function shutdown(): Promise<void> {
   try {
     const httpStopped = new Promise<void>((resolve, reject) => server.close(error => error && !('code' in error && error.code === 'ERR_SERVER_NOT_RUNNING') ? reject(error) : resolve()));
     const hostAgentStopped = hostAgentPrivate?.close() ?? Promise.resolve();
-const dispatcherStopped = buildDispatcherLoop?.close() ?? Promise.resolve();
+    const dispatcherStopped = buildDispatcherLoop?.close() ?? Promise.resolve();
     await Promise.all([httpStopped, worker, workerGrpcStopped, hostAgentStopped, dispatcherStopped]);
     await closeInfrastructure();
     clearTimeout(deadline);

@@ -70,6 +70,13 @@ const environmentSchema = z.object({
   EXECUTION_TARGET_PLATFORM: z.enum(['linux/amd64', 'linux/arm64']).default('linux/amd64'),
   SQS_QUEUE_URL: optionalUrl, RESULT_QUEUE_URL: optionalUrl,
   SQS_ENDPOINT_URL: optionalUrl,
+  BUILD_DISPATCHER_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  BUILD_OUTBOX_PUBLISHER_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  BUILD_COMMAND_QUEUE_URL: optionalUrl,
+  BUILD_OUTBOX_BATCH_SIZE: z.coerce.number().int().min(1).max(50).default(10),
+  BUILD_OUTBOX_LEASE_SECONDS: z.coerce.number().int().min(10).max(300).default(30),
+  BUILD_OUTBOX_SEND_TIMEOUT_MS: z.coerce.number().int().min(1000).max(30000).default(10000),
+  BUILD_OUTBOX_MAX_BACKOFF_SECONDS: z.coerce.number().int().min(5).max(300).default(60),
   AWS_REGION: z.string().min(1).default('ap-southeast-1'),
   AWS_ACCESS_KEY_ID: optionalText, AWS_SECRET_ACCESS_KEY: optionalText, AWS_SESSION_TOKEN: optionalText,
   ARTIFACT_STORAGE_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
@@ -165,6 +172,22 @@ export function readEnvironment(input: NodeJS.ProcessEnv = process.env) {
   }
   if (parsed.data.ARTIFACT_STORAGE_ENABLED && !parsed.data.ARTIFACT_STORAGE_BUCKET) {
     throw new Error('Cấu hình môi trường không hợp lệ: ARTIFACT_STORAGE_BUCKET');
+  }
+  if (parsed.data.BUILD_OUTBOX_LEASE_SECONDS * 1000 <= parsed.data.BUILD_OUTBOX_SEND_TIMEOUT_MS) {
+    throw new Error('Cấu hình môi trường không hợp lệ: BUILD_OUTBOX_LEASE_SECONDS phải lớn hơn BUILD_OUTBOX_SEND_TIMEOUT_MS');
+  }
+  if (parsed.data.BUILD_OUTBOX_PUBLISHER_ENABLED) {
+    if (!parsed.data.BUILD_COMMAND_QUEUE_URL) {
+      throw new Error('Cấu hình môi trường không hợp lệ: BUILD_COMMAND_QUEUE_URL');
+    }
+    const normalizeQueueUrl = (value: string) => value.trim().replace(/\/+$/, '');
+    const buildQueueUrl = normalizeQueueUrl(parsed.data.BUILD_COMMAND_QUEUE_URL);
+    if (
+      (parsed.data.SQS_QUEUE_URL && buildQueueUrl === normalizeQueueUrl(parsed.data.SQS_QUEUE_URL))
+      || (parsed.data.RESULT_QUEUE_URL && buildQueueUrl === normalizeQueueUrl(parsed.data.RESULT_QUEUE_URL))
+    ) {
+      throw new Error('Cấu hình môi trường không hợp lệ: BUILD_COMMAND_QUEUE_URL phải tách biệt khỏi SQS_QUEUE_URL và RESULT_QUEUE_URL');
+    }
   }
   return parsed.data;
 }
