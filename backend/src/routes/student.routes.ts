@@ -4,6 +4,7 @@ import { getLeaderboard } from '../controllers/student/leaderboard.controller.js
 import problemRoutes from './student/problem.routes.js';
 import roadmapRoutes from './student/roadmap.routes.js';
 import submissionRoutes from './student/submission.routes.js';
+import executionRoutes from './student/execution.routes.js';
 import aiRoutes from './student/ai.routes.js';
 import profileRoutes from './student/profile.routes.js';
 
@@ -18,6 +19,7 @@ router.get('/leaderboard', validateQuery(leaderboardQuery), getLeaderboard);
 router.use('/problems', problemRoutes);
 router.use('/roadmaps', roadmapRoutes);
 router.use('/submissions', submissionRoutes);
+router.use('/executions', executionRoutes);
 router.use('/ai', aiRoutes);
 router.use('/users', profileRoutes);
 

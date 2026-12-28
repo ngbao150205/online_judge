@@ -16,6 +16,8 @@ const buildDispatcherLoop = (env.BUILD_DISPATCHER_ENABLED || env.BUILD_OUTBOX_PU
   ? startBuildDispatcherLoop({
       enableDispatchScan: env.BUILD_DISPATCHER_ENABLED,
       enableReclaim: env.BUILD_DISPATCHER_ENABLED,
+      enableParentCancellation: true,
+      enableParentLifecycle: true,
       ...(env.BUILD_OUTBOX_PUBLISHER_ENABLED
         ? {
             outboxPublisher: {

@@ -8,6 +8,8 @@ import {
   type BuildCommandSender,
 } from './build-command-queue.service.js';
 import { publishPendingBuildRequests } from './build-outbox-publisher.service.js';
+import { consumeParentCancellationEvents } from './parent-cancellation-consumer.service.js';
+import { reconcileParentLifecycles } from './parent-lifecycle.service.js';
 
 export interface BuildOutboxPublisherLoopOptions {
   enabled: boolean;
@@ -24,8 +26,12 @@ export interface BuildOutboxPublisherLoopOptions {
 export interface BuildDispatcherLoopOptions {
   enableDispatchScan?: boolean;
   enableReclaim?: boolean;
+  enableParentCancellation?: boolean;
+  enableParentLifecycle?: boolean;
   dispatchIntervalMs?: number;
   reclaimIntervalMs?: number;
+  parentCancellationIntervalMs?: number;
+  parentLifecycleIntervalMs?: number;
   batchLimit?: number;
   profile?: string;
   outboxPublisher?: BuildOutboxPublisherLoopOptions;
@@ -41,8 +47,12 @@ export function startBuildDispatcherLoop(
 ): BuildDispatcherLoopHandle {
   const enableDispatchScan = options.enableDispatchScan ?? true;
   const enableReclaim = options.enableReclaim ?? true;
+  const enableParentCancellation = options.enableParentCancellation ?? false;
+  const enableParentLifecycle = options.enableParentLifecycle ?? false;
   const dispatchIntervalMs = options.dispatchIntervalMs ?? 5_000;
   const reclaimIntervalMs = options.reclaimIntervalMs ?? 10_000;
+  const parentCancellationIntervalMs = options.parentCancellationIntervalMs ?? 2_000;
+  const parentLifecycleIntervalMs = options.parentLifecycleIntervalMs ?? 2_000;
   const batchLimit = options.batchLimit ?? 50;
   const profile = options.profile;
 
@@ -67,9 +77,13 @@ export function startBuildDispatcherLoop(
   let dispatching = false;
   let reclaiming = false;
   let publishing = false;
+  let cancelling = false;
+  let reconcilingParents = false;
   let inflightDispatch: Promise<void> | null = null;
   let inflightReclaim: Promise<void> | null = null;
   let inflightPublish: Promise<void> | null = null;
+  let inflightCancel: Promise<void> | null = null;
+  let inflightParentReconcile: Promise<void> | null = null;
   let lastLoggedSignature = '';
   const abortController = new AbortController();
 
@@ -155,6 +169,62 @@ export function startBuildDispatcherLoop(
     return task;
   };
 
+  const runParentCancellationTick = (): Promise<void> => {
+    if (!enableParentCancellation || closed || cancelling) return inflightCancel ?? Promise.resolve();
+    cancelling = true;
+    const task = consumeParentCancellationEvents(prisma, { batchSize: batchLimit })
+      .then((res) => {
+        if (res.claimed > 0 || res.failed.length > 0) {
+          console.info(JSON.stringify({ level: 'info', event: 'parent_cancellation_tick', ...res }));
+        }
+      })
+      .catch((error) => {
+        console.error(JSON.stringify({
+          level: 'error',
+          event: 'parent_cancellation_tick_error',
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        }));
+      })
+      .finally(() => {
+        cancelling = false;
+        inflightCancel = null;
+      });
+    inflightCancel = task;
+    return task;
+  };
+
+  const runParentLifecycleTick = (): Promise<void> => {
+    if (!enableParentLifecycle || closed || reconcilingParents) return inflightParentReconcile ?? Promise.resolve();
+    reconcilingParents = true;
+    const task = reconcileParentLifecycles(prisma, { limit: batchLimit })
+      .then((res) => {
+        const active = res.advancedToDispatching
+          + res.closedForDeadlineOrFailure
+          + res.finalizedCompleted
+          + res.finalizedCancelled
+          + res.finalizedExpired
+          + res.finalizedInterrupted
+          + res.finalizedSystemError
+          + res.failed.length;
+        if (active > 0) {
+          console.info(JSON.stringify({ level: 'info', event: 'parent_lifecycle_tick', ...res }));
+        }
+      })
+      .catch((error) => {
+        console.error(JSON.stringify({
+          level: 'error',
+          event: 'parent_lifecycle_tick_error',
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        }));
+      })
+      .finally(() => {
+        reconcilingParents = false;
+        inflightParentReconcile = null;
+      });
+    inflightParentReconcile = task;
+    return task;
+  };
+
   const timers: ReturnType<typeof setInterval>[] = [];
   if (enableDispatchScan) {
     const t = setInterval(() => { void runDispatchTick(); }, dispatchIntervalMs);
@@ -174,17 +244,41 @@ export function startBuildDispatcherLoop(
     timers.push(t);
     void runOutboxPublishTick();
   }
+  if (enableParentCancellation) {
+    const t = setInterval(() => { void runParentCancellationTick(); }, parentCancellationIntervalMs);
+    t.unref();
+    timers.push(t);
+    void runParentCancellationTick();
+  }
+  if (enableParentLifecycle) {
+    const t = setInterval(() => { void runParentLifecycleTick(); }, parentLifecycleIntervalMs);
+    t.unref();
+    timers.push(t);
+    void runParentLifecycleTick();
+  }
 
   return {
     tick: async () => {
-      await Promise.all([runDispatchTick(), runReclaimTick(), runOutboxPublishTick()]);
+      await Promise.all([
+        runDispatchTick(),
+        runReclaimTick(),
+        runOutboxPublishTick(),
+        runParentCancellationTick(),
+        runParentLifecycleTick(),
+      ]);
     },
     close: async () => {
       if (closed) return;
       closed = true;
       abortController.abort();
       for (const timer of timers) clearInterval(timer);
-      await Promise.allSettled([inflightDispatch, inflightReclaim, inflightPublish]);
+      await Promise.allSettled([
+        inflightDispatch,
+        inflightReclaim,
+        inflightPublish,
+        inflightCancel,
+        inflightParentReconcile,
+      ]);
     },
   };
 }

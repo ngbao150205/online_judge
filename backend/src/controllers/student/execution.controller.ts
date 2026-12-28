@@ -5,6 +5,7 @@ import { runCustomInputService, runProblemService } from '../../services/executi
 import { acceptExecutionRequest } from '../../services/execution/acceptance.service.js';
 import { env } from '../../config/env.js';
 import { getRunStatusService } from '../../services/execution/status.service.js';
+import { stopExecutionService } from '../../services/execution/stop.service.js';
 import type { CustomRunInput, ExecutionInput } from '../../types/execution.js';
 
 export async function runCustomInput(req: ControllerRequest<CustomRunInput>, res: Response): Promise<void> {
@@ -37,4 +38,19 @@ export async function runProblem(req: ControllerRequest<ExecutionInput>, res: Re
 export async function getRunStatus(req: ControllerRequest, res: Response): Promise<void> {
   const result = await getRunStatusService(currentUserId(req), req.params.runId);
   sendSuccess(res, result);
+}
+
+export async function stopExecution(req: ControllerRequest<{ cancellationId?: string } | undefined>, res: Response): Promise<void> {
+  const bodyCancellationId = typeof req.body?.cancellationId === 'string' ? req.body.cancellationId : undefined;
+  const headerKey = req.get('Idempotency-Key');
+  const cancellationId = bodyCancellationId ?? (headerKey && /^[a-zA-Z0-9._:-]{1,128}$/.test(headerKey.trim()) ? headerKey.trim() : undefined);
+  const result = await stopExecutionService({
+    userId: currentUserId(req),
+    executionId: req.params.executionId,
+    cancellationId,
+  });
+  sendSuccess(res, {
+    message: result.replayed ? 'Execution đã được yêu cầu dừng trước đó' : 'Đã tiếp nhận yêu cầu dừng execution',
+    ...result,
+  }, 202);
 }

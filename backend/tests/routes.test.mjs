@@ -60,7 +60,7 @@ const validBodies = {
 };
 
 
-test('53 API routes preserve handlers, parameters and access rules', async t => {
+test('54 API routes preserve handlers, parameters and access rules', async t => {
   const app = express();
   app.use(express.json());
   app.use('/api', apiRoutes);

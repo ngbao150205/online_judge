@@ -265,6 +265,12 @@
   },
   {
     "method": "POST",
+    "path": "/executions/:executionId/stop",
+    "handler": "stopExecution",
+    "access": "authenticated"
+  },
+  {
+    "method": "POST",
     "path": "/ai/explain",
     "handler": "explainErrorWithAI",
     "access": "authenticated"

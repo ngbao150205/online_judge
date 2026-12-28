@@ -93,3 +93,8 @@ export const updateRoadmapBody = z.object(roadmapFields).partial()
   .refine(data => Object.keys(data).length > 0, 'Thiếu dữ liệu cập nhật');
 
 export const leaderboardQuery = z.object({ limit: positiveQuery(100).optional(), page: positiveQuery(1000000).optional() });
+
+export const executionIdParams = z.object({ executionId: uuid });
+export const stopExecutionBody = z.object({
+  cancellationId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9._:-]+$/).optional(),
+}).optional();
