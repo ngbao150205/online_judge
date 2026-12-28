@@ -276,11 +276,47 @@ export async function claimBuildAttempt(
       const payloadDigest = claimPayloadDigest({ executionId, buildJobId, attemptId, generation, workerId: conn.workerId,
         bootId: conn.bootId, idempotencyDigest: idemDigest, targetProfile });
       if (attempt.claimIdempotencyDigest) {
+        if (attempt.workerId !== conn.workerId || attempt.workerBootId !== conn.bootId) {
+          // A Standard SQS redelivery can reach another authenticated Worker.
+          // Verify the original owner's durable claim digest, not the new caller's
+          // identity-bound digest. Never give a foreign Worker the existing token.
+          const ownerWorkerId = attempt.workerId;
+          const ownerBootId = attempt.workerBootId;
+          if (!ownerWorkerId || !ownerBootId || !attempt.claimDigest) {
+            return fail(status.INTERNAL, 'BUILD_CLAIM_STATE_INCONSISTENT');
+          }
+          const originalOwnerDigest = claimPayloadDigest({
+            executionId, buildJobId, attemptId, generation,
+            workerId: ownerWorkerId, bootId: ownerBootId,
+            idempotencyDigest: idemDigest, targetProfile,
+          });
+          if (!sameBytes(attempt.claimIdempotencyDigest, idemDigest)
+            || !sameBytes(attempt.claimDigest, originalOwnerDigest)) {
+            return businessDisposition('CONFLICT', 'IDEMPOTENCY_KEY_PAYLOAD_CONFLICT');
+          }
+          if (job.profile !== targetProfile || parent.targetProfile !== targetProfile || worker.profile !== targetProfile) {
+            return businessDisposition('CONFLICT', 'BUILD_PROFILE_MISMATCH');
+          }
+          if (job.status !== 'RUNNING' || attempt.settlementStatus !== 'PENDING'
+            || attempt.fencedAt || !attempt.leaseUntil || attempt.leaseUntil <= now) {
+            return businessDisposition('CONFLICT', 'BUILD_CLAIM_NOT_REATTACHABLE');
+          }
+          try {
+            if (!attempt.currentReservationId) throw new ExecutionPersistenceError('BUILD_RESERVATION_NOT_FOUND');
+            await lockBuildReservation(tx, parent, job, attempt, {
+              reservationId: attempt.currentReservationId, workerId: ownerWorkerId,
+              profile: job.profile, allowedStatuses: ['CLAIMED'],
+            });
+          } catch (error) {
+            if (!(error instanceof ExecutionPersistenceError)) throw error;
+            fail(status.INTERNAL, 'BUILD_RESERVATION_INCONSISTENT');
+          }
+          // Durable duplicate disposition; existing consumer ACKs only this
+          // specific conflict code. Recovery remains with Backend/Host Agent.
+          return businessDisposition('CONFLICT', 'BUILD_ATTEMPT_ALREADY_CLAIMED');
+        }
         if (sameBytes(attempt.claimIdempotencyDigest, idemDigest) && !sameBytes(attempt.claimDigest, payloadDigest)) {
           return businessDisposition('CONFLICT', 'IDEMPOTENCY_KEY_PAYLOAD_CONFLICT');
-        }
-        if (attempt.workerId !== conn.workerId || attempt.workerBootId !== conn.bootId) {
-          return businessDisposition('CONFLICT', 'BUILD_ATTEMPT_ALREADY_CLAIMED');
         }
         if (attempt.settlementStatus !== 'PENDING' || attempt.fencedAt || !attempt.leaseUntil || attempt.leaseUntil <= now) {
           return businessDisposition('CONFLICT', 'BUILD_CLAIM_NOT_REATTACHABLE');
