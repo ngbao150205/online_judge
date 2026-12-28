@@ -1,0 +1,67 @@
+#include <tunables/global>
+
+profile judge-build-v1 flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  # Chặn leo thang quyền, mount, ptrace, userns và mọi network stack ngoài unix cục bộ.
+  deny capability,
+  deny mount,
+  deny remount,
+  deny umount,
+  deny pivot_root,
+  deny ptrace,
+  deny userns,
+  deny change_profile,
+  deny network inet,
+  deny network inet6,
+  deny network raw,
+  deny network packet,
+  deny network netlink,
+
+  # Chặn ghi proc/sys và đọc vùng nhớ nhạy cảm.
+  deny @{PROC}/sys/** w,
+  deny @{PROC}/sysrq-trigger w,
+  deny @{PROC}/kcore r,
+  deny @{PROC}/kmsg r,
+  deny @{PROC}/mem rw,
+  deny @{PROC}/@{pid}/mem rw,
+  deny /sys/** w,
+  deny /sys/kernel/debug/** rw,
+  deny /sys/firmware/** rw,
+
+  # Rootfs chỉ đọc + cho phép thực thi toolchain GCC 14 (/usr/local/libexec/gcc/...).
+  / r,
+  /** mr,
+  /bin/** ix,
+  /sbin/** ix,
+  /usr/bin/** ix,
+  /usr/sbin/** ix,
+  /usr/local/bin/** ix,
+  /usr/local/sbin/** ix,
+  /usr/local/libexec/** ix,
+  /usr/local/lib/** ix,
+  /usr/lib/** ix,
+  /usr/lib64/** ix,
+  /usr/libexec/** ix,
+  /lib/** ix,
+
+  # Chỉ cho ghi trong workspace của attempt, /tmp (đã gắn tmpfs noexec) và thiết bị stdio chuẩn.
+  /workspace/ r,
+  /workspace/** rwkl,
+  /tmp/ r,
+  /tmp/** rwkl,
+  /dev/null rw,
+  /dev/zero r,
+  /dev/urandom r,
+  /dev/random r,
+  /dev/fd/** rw,
+  /dev/pts/** rw,
+  /dev/tty rw,
+
+  # Signal nội bộ (timeout/g++) và signal kill từ runc/containerd-shim.
+  signal (send, receive) peer=judge-build-v1,
+  signal (receive) peer=runc,
+  signal (receive) peer=unconfined,
+  unix (create, shutdown, getattr, setattr, setopt, getopt),
+  unix (connect, receive, send) peer=(label=judge-build-v1),
+}

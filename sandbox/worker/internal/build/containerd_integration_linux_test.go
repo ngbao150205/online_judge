@@ -99,6 +99,207 @@ func TestContainerdIntegrationB1(t *testing.T) {
 		return dir
 	}
 
+	t.Run("d1_s1_host_cpu_quota", func(t *testing.T) {
+		ws := mkWS(t)
+
+		script := `
+set -eu
+rc=0
+timeout -k 1s 7s bash -c 'while :; do :; done' || rc=$?
+test "$rc" -eq 124
+echo CPU_WORKLOAD_COMPLETED
+`
+
+		prep, in := makeSpec(
+			t, "d1-cpu-host", ws, 128, 32,
+			"bash", []string{"-c", script}, nil,
+		)
+
+		prep.CPUQuotaMicros = 25000
+		prep.CPUPeriodMicros = 100000
+
+		ctx, cancel := context.WithTimeout(
+			context.Background(), 15*time.Second,
+		)
+		defer cancel()
+
+		start := time.Now()
+
+		res := rt.RunBuildWithClient(
+			ctx, client, prep, in, imageRef, ws,
+		)
+
+		t.Logf("elapsed=%s cpuMs=%d stdout=%q stderr=%q",
+			time.Since(start),
+			res.ContainerEvidence.CPUTimeMs,
+			string(res.Output.Stdout),
+			string(res.Output.Stderr),
+		)
+
+		if res.InfrastructureErrorCode != "" ||
+			res.ConfigurationErrorCode != "" ||
+			res.CompilerRejected ||
+			!res.ContainerEvidence.Removed ||
+			!strings.Contains(string(res.Output.Stdout),
+				"CPU_WORKLOAD_COMPLETED") {
+			t.Fatal("CPU workload or sandbox cleanup failed")
+		}
+
+		t.Log("D1_G4_CPU_WORKLOAD_COMPLETED")
+	})
+
+	t.Run("d1_s5_seccomp_apparmor", func(t *testing.T) {
+		ws := mkWS(t)
+
+		script := `
+set -eu
+
+awk '/^Seccomp:/ {print "SECCOMP_MODE=" $2}' /proc/self/status
+awk '/^Seccomp_filters:/ {print "SECCOMP_FILTERS=" $2}' /proc/self/status
+
+printf 'APPARMOR='
+cat /proc/self/attr/apparmor/current 2>/dev/null ||
+    cat /proc/self/attr/current
+
+awk '/^Max core file size/ {print "RLIMIT_CORE=" $5 ":" $6}' /proc/self/limits
+awk '/^Max file size/ {print "RLIMIT_FSIZE=" $4 ":" $5}' /proc/self/limits
+awk '/^Max open files/ {print "RLIMIT_NOFILE=" $4 ":" $5}' /proc/self/limits
+awk '/^Max processes/ {print "RLIMIT_NPROC=" $3 ":" $4}' /proc/self/limits
+
+if command -v unshare >/dev/null 2>&1; then
+  if unshare -U true 2>/tmp/u.err; then
+    echo "USERNS_UNSHARE=ALLOWED"
+  else
+    echo "USERNS_UNSHARE=BLOCKED ($(head -n1 /tmp/u.err | tr -d '\n'))"
+  fi
+else
+  echo "USERNS_UNSHARE=NO_TOOL"
+fi
+`
+
+		prep, in := makeSpec(
+			t, "d1-security", ws, 128, 32,
+			"bash", []string{"-c", script}, nil,
+		)
+
+		ctx, cancel := context.WithTimeout(
+			context.Background(), 15*time.Second,
+		)
+		defer cancel()
+
+		res := rt.RunBuildWithClient(ctx, client, prep, in, imageRef, ws)
+
+		out := string(res.Output.Stdout)
+
+		t.Logf("D1_G3_SECURITY_RUNTIME_OBSERVED stdout=%q stderr=%q",
+			out, string(res.Output.Stderr),
+		)
+
+		if res.InfrastructureErrorCode != "" ||
+			res.ConfigurationErrorCode != "" ||
+			res.CompilerRejected ||
+			!res.ContainerEvidence.Removed {
+			t.Fatalf("security runtime probe failed: infra=%q cfg=%q",
+				res.InfrastructureErrorCode,
+				res.ConfigurationErrorCode,
+			)
+		}
+
+		if !strings.Contains(out, "SECCOMP_MODE=2\n") {
+			t.Error("S5_SECCOMP_FILTER_NOT_VERIFIED")
+		}
+
+		if strings.Contains(out, "APPARMOR=unconfined") ||
+			!strings.Contains(out, "APPARMOR=judge-build-v1 (enforce)") {
+			t.Error("S5_APPARMOR_ENFORCE_NOT_VERIFIED")
+		}
+		for _, want := range []string{
+			"RLIMIT_CORE=0:0",
+			"RLIMIT_FSIZE=134217728:134217728",
+			"RLIMIT_NOFILE=1024:1024",
+			"RLIMIT_NPROC=512:512",
+			"USERNS_UNSHARE=BLOCKED",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("S5_HARDENING_ASSERT_FAILED missing=%q", want)
+			}
+		}
+
+		if !t.Failed() {
+			t.Log("D1_G3_S5_SECCOMP_APPARMOR_PASS")
+		}
+	})
+
+	t.Run("d1_s6_cross_workspace_isolation", func(t *testing.T) {
+		wsA := mkWS(t)
+		wsB := mkWS(t)
+
+		scriptA := `
+set -eu
+printf 'private-A' > /workspace/d1-marker.txt
+printf 'private-A' > /tmp/d1-marker.txt
+test "$(cat /workspace/d1-marker.txt)" = private-A
+test "$(cat /tmp/d1-marker.txt)" = private-A
+echo SANDBOX_A_MARKERS_CREATED
+`
+
+		prepA, inA := makeSpec(
+			t, "d1-iso-a", wsA, 128, 32,
+			"bash", []string{"-c", scriptA}, nil,
+		)
+
+		ctxA, cancelA := context.WithTimeout(
+			context.Background(), 15*time.Second,
+		)
+		defer cancelA()
+
+		a := rt.RunBuildWithClient(ctxA, client, prepA, inA, imageRef, wsA)
+
+		if a.InfrastructureErrorCode != "" ||
+			a.ConfigurationErrorCode != "" ||
+			a.CompilerRejected ||
+			!a.ContainerEvidence.Removed ||
+			!strings.Contains(string(a.Output.Stdout),
+				"SANDBOX_A_MARKERS_CREATED") {
+			t.Fatalf("first sandbox failed: %q", string(a.Output.Stderr))
+		}
+
+		marker, err := os.ReadFile(filepath.Join(wsA, "d1-marker.txt"))
+		if err != nil || string(marker) != "private-A" {
+			t.Fatalf("first workspace marker not verified: %v", err)
+		}
+
+		scriptB := `
+set -eu
+test ! -e /workspace/d1-marker.txt
+test ! -e /tmp/d1-marker.txt
+echo SANDBOX_B_CLEAN
+`
+
+		prepB, inB := makeSpec(
+			t, "d1-iso-b", wsB, 128, 32,
+			"bash", []string{"-c", scriptB}, nil,
+		)
+
+		ctxB, cancelB := context.WithTimeout(
+			context.Background(), 15*time.Second,
+		)
+		defer cancelB()
+
+		b := rt.RunBuildWithClient(ctxB, client, prepB, inB, imageRef, wsB)
+
+		if b.InfrastructureErrorCode != "" ||
+			b.ConfigurationErrorCode != "" ||
+			b.CompilerRejected ||
+			!b.ContainerEvidence.Removed ||
+			!strings.Contains(string(b.Output.Stdout), "SANDBOX_B_CLEAN") {
+			t.Fatalf("second sandbox failed: stdout=%q stderr=%q",
+				string(b.Output.Stdout), string(b.Output.Stderr))
+		}
+
+		t.Log("D1_G3_S6_CROSS_WORKSPACE_ISOLATION_PASS")
+	})
+
 	t.Run("compile_ok_and_artifact_digest", func(t *testing.T) {
 		ws := mkWS(t)
 		src := []byte("#include <iostream>\nint main(){ std::cout << \"ok\" << std::endl; }\n")
@@ -280,11 +481,37 @@ func TestContainerdIntegrationB1(t *testing.T) {
 			_ = exec.Command("/usr/bin/btrfs", "subvolume", "delete", "--commit-after", subvol).Run()
 			t.Fatalf("parse subvolume id failed: %s", showOut)
 		}
-		qgroup := "0/" + m[1]
+		subvolID := m[1]
+		qgroup := "0/" + subvolID
 		t.Cleanup(func() {
 			_ = exec.Command("/usr/bin/btrfs", "subvolume", "delete", "--commit-after", subvol).Run()
-			time.Sleep(1 * time.Second)
-			_ = exec.Command("/usr/bin/btrfs", "qgroup", "destroy", qgroup, btrfsRoot).Run()
+			deadline := time.Now().Add(20 * time.Second)
+			for {
+				_ = exec.Command("/usr/bin/btrfs", "subvolume", "sync", btrfsRoot, subvolID).Run()
+				out, err := exec.Command("/usr/bin/btrfs", "qgroup", "show", "--sync", "--raw", "-r", btrfsRoot).CombinedOutput()
+				if err != nil {
+					t.Errorf("verify qgroup %s cleanup: %v (%s)", qgroup, err, out)
+					return
+				}
+				rfer, excl, present, parseErr := parseBtrfsQgroupRow(string(out), qgroup)
+				if parseErr != nil {
+					t.Errorf("parse qgroup %s cleanup: %v", qgroup, parseErr)
+					return
+				}
+				if !present {
+					return
+				}
+				if rfer == 0 && excl == 0 {
+					if destroyOut, destroyErr := exec.Command("/usr/bin/btrfs", "qgroup", "destroy", qgroup, btrfsRoot).CombinedOutput(); destroyErr != nil {
+						t.Logf("retry qgroup destroy %s: %v (%s)", qgroup, destroyErr, destroyOut)
+					}
+				}
+				if time.Now().After(deadline) {
+					t.Errorf("qgroup %s cleanup timed out (rfer=%d excl=%d)", qgroup, rfer, excl)
+					return
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
 		})
 		if out, err := exec.Command("/usr/bin/btrfs", "qgroup", "limit", "67108864", qgroup, subvol).CombinedOutput(); err != nil {
 			t.Fatalf("qgroup limit: %v (%s)", err, out)

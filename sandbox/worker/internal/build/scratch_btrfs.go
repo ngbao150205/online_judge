@@ -197,30 +197,49 @@ func (p *BtrfsScratchWorkspaceProvider) Release(ctx context.Context, workspace S
 	} else if !errors.Is(initialStatErr, os.ErrNotExist) {
 		return fmt.Errorf("stat owned scratch subvolume: %w", initialStatErr)
 	}
+	subvolIDStr := strconv.FormatUint(meta.SubvolumeID, 10)
 	deadline := time.Now().Add(p.commandTimeout())
+	subvolSynced := false
 	var lastDestroyErr error
+	var lastZeroWaitErr error
 	for {
 		_, statErr := os.Lstat(wantWorker)
-		qgroupOutput, qgroupShowErr := p.run(ctx, "qgroup", "show", "--sync", "--raw", "-r", fsRoot)
-		qgroupPresent := false
-		if qgroupShowErr == nil {
-			qgroupPresent = btrfsQgroupRowPresent(string(qgroupOutput), qgroup)
-		}
-		if errors.Is(statErr, os.ErrNotExist) && qgroupShowErr == nil && !qgroupPresent {
-			break
-		}
 		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 			return fmt.Errorf("verify scratch path removal: %w", statErr)
 		}
+		if errors.Is(statErr, os.ErrNotExist) && !subvolSynced {
+			if _, err := p.run(ctx, "subvolume", "sync", fsRoot, subvolIDStr); err != nil {
+				return fmt.Errorf("sync deleted scratch subvolume %s: %w", subvolIDStr, err)
+			}
+			subvolSynced = true
+		}
+		qgroupOutput, qgroupShowErr := p.run(ctx, "qgroup", "show", "--sync", "--raw", "-r", fsRoot)
 		if qgroupShowErr != nil {
 			return fmt.Errorf("verify scratch qgroup removal: %w", qgroupShowErr)
 		}
+		rfer, excl, qgroupPresent, parseErr := parseBtrfsQgroupRow(string(qgroupOutput), qgroup)
+		if parseErr != nil {
+			return fmt.Errorf("verify scratch qgroup accounting: %w", parseErr)
+		}
+		if errors.Is(statErr, os.ErrNotExist) && !qgroupPresent {
+			break
+		}
 		if errors.Is(statErr, os.ErrNotExist) && qgroupPresent {
-			_, lastDestroyErr = p.run(ctx, "qgroup", "destroy", qgroup, fsRoot)
+			if rfer == 0 && excl == 0 {
+				_, lastDestroyErr = p.run(ctx, "qgroup", "destroy", qgroup, fsRoot)
+				lastZeroWaitErr = nil
+			} else {
+				// Never destroy a qgroup while kernel cleaner still tracks non-zero extents.
+				lastZeroWaitErr = fmt.Errorf("qgroup %s still has non-zero accounting (rfer=%d excl=%d)", qgroup, rfer, excl)
+				subvolSynced = false
+			}
 		}
 		if time.Now().After(deadline) {
 			if lastDestroyErr != nil {
 				return fmt.Errorf("scratch subvolume or qgroup remains after delete; cleanup unresolved (last qgroup destroy error: %w)", lastDestroyErr)
+			}
+			if lastZeroWaitErr != nil {
+				return fmt.Errorf("scratch qgroup remains non-zero after delete; refusing qgroup destroy (%w)", lastZeroWaitErr)
 			}
 			return errors.New("scratch subvolume or qgroup remains after delete; cleanup unresolved")
 		}
@@ -228,6 +247,9 @@ func (p *BtrfsScratchWorkspaceProvider) Release(ctx context.Context, workspace S
 		case <-ctx.Done():
 			if lastDestroyErr != nil {
 				return fmt.Errorf("%w (last qgroup destroy error: %v)", ctx.Err(), lastDestroyErr)
+			}
+			if lastZeroWaitErr != nil {
+				return fmt.Errorf("%w (%v)", ctx.Err(), lastZeroWaitErr)
 			}
 			return ctx.Err()
 		case <-time.After(p.verifyPollPeriod()):
@@ -633,6 +655,28 @@ func parseBtrfsSysfsQuotaValues(enabled, mode, inconsistent string) error {
 		return errors.New("Btrfs quotas must be enabled in consistent qgroup mode")
 	}
 	return nil
+}
+
+func parseBtrfsQgroupRow(output, qgroup string) (rfer uint64, excl uint64, present bool, err error) {
+	if strings.Contains(strings.ToLower(output), "inconsistent") {
+		return 0, 0, false, errBtrfsQgroupInconsistent
+	}
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 1 || fields[0] != qgroup {
+			continue
+		}
+		if len(fields) < 3 {
+			return 0, 0, true, fmt.Errorf("incomplete Btrfs qgroup accounting row for %s", qgroup)
+		}
+		rfer, rferErr := strconv.ParseUint(fields[1], 10, 64)
+		excl, exclErr := strconv.ParseUint(fields[2], 10, 64)
+		if rferErr != nil || exclErr != nil {
+			return 0, 0, true, fmt.Errorf("invalid Btrfs qgroup accounting row for %s", qgroup)
+		}
+		return rfer, excl, true, nil
+	}
+	return 0, 0, false, nil
 }
 
 func btrfsQgroupRowPresent(output, qgroup string) bool {

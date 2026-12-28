@@ -17,6 +17,8 @@ import (
 	"github.com/containerd/containerd"
 	"github.com/containerd/containerd/cio"
 	"github.com/containerd/containerd/containers"
+	"github.com/containerd/containerd/contrib/apparmor"
+	"github.com/containerd/containerd/contrib/seccomp"
 	"github.com/containerd/containerd/errdefs"
 	"github.com/containerd/containerd/namespaces"
 	"github.com/containerd/containerd/oci"
@@ -209,6 +211,63 @@ func (c *nativeContainerdClient) CreateContainer(ctx context.Context, spec OCISp
 		}
 		return nil
 	})
+
+	// Apply mandatory security policies and finite rlimits after capabilities are cleared.
+	const buildAppArmorProfile = "judge-build-v1"
+
+	specOpts = append(
+		specOpts,
+		seccomp.WithDefaultProfile(),
+		apparmor.WithDefaultProfile(buildAppArmorProfile),
+		func(_ context.Context, _ oci.Client, _ *containers.Container, s *specs.Spec) error {
+			if s.Linux == nil ||
+				s.Linux.Seccomp == nil ||
+				s.Linux.Seccomp.DefaultAction != specs.ActErrno ||
+				len(s.Linux.Seccomp.Syscalls) == 0 {
+				return fmt.Errorf("BUILD_SECCOMP_POLICY_REQUIRED")
+			}
+
+			if s.Process == nil ||
+				s.Process.ApparmorProfile != buildAppArmorProfile {
+				return fmt.Errorf("BUILD_APPARMOR_POLICY_REQUIRED")
+			}
+
+			profiles, err := os.ReadFile(
+				"/sys/kernel/security/apparmor/profiles",
+			)
+
+			if err != nil {
+				return fmt.Errorf(
+					"BUILD_APPARMOR_PROFILE_STATUS_UNAVAILABLE: %w",
+					err,
+				)
+			}
+
+			enforced := false
+
+			for _, line := range strings.Split(string(profiles), "\n") {
+				if strings.TrimSpace(line) ==
+					buildAppArmorProfile+" (enforce)" {
+					enforced = true
+					break
+				}
+			}
+
+			if !enforced {
+				return fmt.Errorf("BUILD_APPARMOR_ENFORCEMENT_REQUIRED")
+			}
+
+			setPOSIXRlimit(s, "RLIMIT_CORE", buildRlimitCoreBytes, buildRlimitCoreBytes)
+			setPOSIXRlimit(s, "RLIMIT_FSIZE", buildRlimitFsizeBytes, buildRlimitFsizeBytes)
+			setPOSIXRlimit(s, "RLIMIT_NOFILE", buildRlimitNofileCount, buildRlimitNofileCount)
+			setPOSIXRlimit(s, "RLIMIT_NPROC", buildRlimitNprocCount, buildRlimitNprocCount)
+			if err := validateBuildRlimits(s.Process.Rlimits); err != nil {
+				return err
+			}
+
+			return nil
+		},
+	)
 
 	containerOpts := make([]containerd.NewContainerOpts, 0, 5)
 	if snapshotter != "" {
@@ -491,4 +550,45 @@ func readCgroupV2Stats(cgroupDir string) (oomKilled bool, cpuTimeMs uint64) {
 		}
 	}
 	return oomKilled, cpuTimeMs
+}
+
+const (
+	buildRlimitCoreBytes   uint64 = 0
+	buildRlimitFsizeBytes  uint64 = 128 * 1024 * 1024 // above 32-64 MiB qgroup limits so EDQUOT fires first
+	buildRlimitNofileCount uint64 = 1024
+	buildRlimitNprocCount  uint64 = 512 // defense-in-depth finite cap; cgroup pids.max enforces per-container limit
+)
+
+func setPOSIXRlimit(s *specs.Spec, rlimitType string, soft, hard uint64) {
+	if s.Process == nil {
+		s.Process = &specs.Process{}
+	}
+	entry := specs.POSIXRlimit{Type: rlimitType, Soft: soft, Hard: hard}
+	for i := range s.Process.Rlimits {
+		if s.Process.Rlimits[i].Type == rlimitType {
+			s.Process.Rlimits[i] = entry
+			return
+		}
+	}
+	s.Process.Rlimits = append(s.Process.Rlimits, entry)
+}
+
+func validateBuildRlimits(rlimits []specs.POSIXRlimit) error {
+	required := map[string]uint64{
+		"RLIMIT_CORE":   buildRlimitCoreBytes,
+		"RLIMIT_FSIZE":  buildRlimitFsizeBytes,
+		"RLIMIT_NOFILE": buildRlimitNofileCount,
+		"RLIMIT_NPROC":  buildRlimitNprocCount,
+	}
+	found := make(map[string]specs.POSIXRlimit, len(rlimits))
+	for _, r := range rlimits {
+		found[r.Type] = r
+	}
+	for typ, want := range required {
+		got, ok := found[typ]
+		if !ok || got.Soft != want || got.Hard != want {
+			return fmt.Errorf("BUILD_RLIMIT_POLICY_REQUIRED: %s", typ)
+		}
+	}
+	return nil
 }
