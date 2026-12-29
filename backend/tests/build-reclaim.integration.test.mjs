@@ -3,7 +3,7 @@
 // No production evidence is seeded. Expiry and failure injection are test-only.
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomUUID, X509Certificate, randomBytes } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdtemp, readFile, writeFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -225,6 +225,267 @@ test('Day 2 PostgreSQL Reclaim acceptance', {skip: process.env.RUN_POSTGRES_INTE
       const x=await claimed('retryable',1);await expire(x);noErrors(await reclaim());const s=await state(x);settled(s,{terminal:false});
       assert.equal(s.job.status,'RUNNING');assert.equal(s.job.retryBudget,1);assert.equal(s.job.currentGeneration,1n);
     });
+
+    await t.test(
+      'LIVE-R1-R8 autonomous dispatcher reclaim restores worker capacity',
+      async () => {
+        const a = await claimed('live-loop-owner');
+
+        const activeReservations =
+          await client.executionReservation.count({
+            where: {
+              workerId,
+              pool: 'BUILD',
+              status: { in: ['RESERVED', 'CLAIMED'] }
+            }
+          });
+
+        assert.ok(activeReservations > 0);
+
+        // Test-only capacity setup in the disposable database.
+        // Existing reservations occupy every provisioned slot.
+        await pool.query(
+          `UPDATE worker_registrations
+           SET "resourceCapacity"=$2::jsonb
+           WHERE "workerId"=$1`,
+          [
+            workerId,
+            JSON.stringify({
+              maxSlots: activeReservations
+            })
+          ]
+        );
+
+        const b = await createBuildFixture(
+          'int main(){return 0;}',
+          'live-loop-probe'
+        );
+
+        const claimProbe = suffix => unary('claimBuildAttempt', {
+          connection,
+          attempt: {
+            executionId: b.executionId,
+            buildJobId: b.buildJobId,
+            attemptId: b.attemptId,
+            fencingGeneration: '1'
+          },
+          requestId: 'live-loop-probe-' + suffix,
+          idempotencyKey: 'live-loop-probe-' + suffix,
+          targetProfile: buildProfile
+        });
+
+        const blocked = await claimProbe('before');
+
+        assert.equal(
+          blocked.disposition,
+          'NO_CAPACITY',
+          'Worker must have no free slot before recovery'
+        );
+
+        const childCode = `
+          import { setTimeout as delay } from 'node:timers/promises';
+
+          import prisma, {
+            databasePool
+          } from './dist/src/config/db.js';
+
+          import {
+            startBuildDispatcherLoop
+          } from './dist/src/services/build/build-dispatcher.loop.js';
+
+          const loop = startBuildDispatcherLoop({
+            enableDispatchScan: false,
+            enableReclaim: true,
+            enableParentCancellation: false,
+            enableParentLifecycle: false,
+            reclaimIntervalMs: 100,
+            batchLimit: 100
+          });
+
+          try {
+            await delay(250);
+            console.log('DAY2_DISPATCHER_LOOP_READY');
+
+            await delay(6000);
+          } finally {
+            await loop.close();
+
+            await prisma.$disconnect();
+
+            if (!databasePool.ended) {
+              await databasePool.end();
+            }
+          }
+        `;
+
+        let output = '';
+
+        const child = spawn(
+          process.execPath,
+          ['--input-type=module', '-e', childCode],
+          {
+            cwd: process.cwd(),
+            env: {
+              ...process.env,
+              DATABASE_URL:
+                'postgresql://postgres:' +
+                password +
+                '@127.0.0.1:' +
+                port +
+                '/judge_day2_test',
+
+              BUILD_DISPATCHER_ENABLED: 'true',
+              BUILD_OUTBOX_PUBLISHER_ENABLED: 'false'
+            },
+            stdio: ['ignore', 'pipe', 'pipe']
+          }
+        );
+
+        child.stdout.on('data', chunk => {
+          output += chunk.toString();
+        });
+
+        child.stderr.on('data', chunk => {
+          output += chunk.toString();
+        });
+
+        const childDone = new Promise(resolve => {
+          child.once('error', error => {
+            resolve({ error });
+          });
+
+          child.once('close', (code, signal) => {
+            resolve({ code, signal });
+          });
+        });
+
+        const watchdog = setTimeout(() => {
+          if (child.exitCode === null) {
+            child.kill('SIGKILL');
+          }
+        }, 15000);
+
+        try {
+          for (let i = 0; i < 100; i++) {
+            if (output.includes('DAY2_DISPATCHER_LOOP_READY')) {
+              break;
+            }
+
+            if (child.exitCode !== null) {
+              break;
+            }
+
+            await delay(50);
+          }
+
+          assert.ok(
+            output.includes('DAY2_DISPATCHER_LOOP_READY'),
+            output
+          );
+
+          const beforeExpiry = await state(a);
+
+          assert.equal(
+            beforeExpiry.attempt.settlementStatus,
+            'PENDING'
+          );
+
+          assert.equal(
+            beforeExpiry.reservations[0].status,
+            'CLAIMED'
+          );
+
+          // Controlled lease expiration in the isolated fixture.
+          // Do not call reclaimExpiredBuildLeases() here.
+          await expire(a);
+
+          let recovered = false;
+
+          for (let i = 0; i < 80; i++) {
+            const current = await state(a);
+
+            if (
+              current.attempt.settlementStatus === 'SETTLED' &&
+              current.reservations[0].status === 'RELEASED'
+            ) {
+              recovered = true;
+              break;
+            }
+
+            await delay(50);
+          }
+
+          assert.ok(
+            recovered,
+            'Autonomous dispatcher did not recover capacity: ' + output
+          );
+
+          settled(await state(a));
+
+          const accepted = await claimProbe('after');
+
+          assert.equal(
+            accepted.disposition,
+            'CLAIMED',
+            'Recovered capacity must be reusable'
+          );
+
+          const probeState = await state(b);
+
+          assert.equal(
+            probeState.reservations.length,
+            1
+          );
+
+          assert.equal(
+            probeState.reservations[0].status,
+            'CLAIMED'
+          );
+
+          assert.equal(
+            probeState.job.status,
+            'RUNNING'
+          );
+
+          assert.equal(
+            await client.executionReservation.count({
+              where: {
+                workerId,
+                pool: 'BUILD',
+                status: {
+                  in: ['RESERVED', 'CLAIMED']
+                }
+              }
+            }),
+            activeReservations
+          );
+
+          const result = await childDone;
+
+          assert.equal(
+            result.code,
+            0,
+            JSON.stringify(result) + '\n' + output
+          );
+
+          t.diagnostic(output.trim());
+
+          t.diagnostic(
+            'LIVE_R1_R8_CAPACITY_RECOVERY_VERIFIED'
+          );
+
+        } finally {
+          clearTimeout(watchdog);
+
+          if (child.exitCode === null) {
+            child.kill('SIGKILL');
+          }
+
+          await childDone;
+        }
+      }
+    );
+
     // Explicitly not covered: valid-grant-before-expiry lock race, stale artifact
     // result commit, actual workspace cleanup, new retry scheduling and UNRESOLVED liveness.
   } finally {
