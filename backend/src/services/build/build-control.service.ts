@@ -365,7 +365,6 @@ export async function claimBuildAttempt(
         return businessDisposition('CONFLICT', 'BUILD_CAPABILITY_MISMATCH');
       }
       const provisionedCapacity = resourceObject(worker.resourceCapacity);
-      const observedCapacity = resourceObject(worker.observedCapacity);
       const maxSlots = provisionedCapacity.maxSlots;
       if (typeof maxSlots !== 'number' || !Number.isSafeInteger(maxSlots) || maxSlots < 1) {
         return businessDisposition('NO_CAPACITY', 'BUILD_CAPACITY_NOT_PROVISIONED');
@@ -375,9 +374,7 @@ export async function claimBuildAttempt(
         WHERE "workerId" = ${conn.workerId} AND pool = 'BUILD'::"WorkerPool" AND status IN ('RESERVED','CLAIMED')
       `);
       const durableSlots = Number(liveCounts[0]!.count);
-      const observedSlots = Number.isSafeInteger(observedCapacity.activeSlots) && Number(observedCapacity.activeSlots) >= 0
-        ? Number(observedCapacity.activeSlots) : 0;
-      if (Math.max(durableSlots, observedSlots) >= maxSlots) return businessDisposition('NO_CAPACITY', 'BUILD_WORKER_AT_CAPACITY');
+      if (durableSlots >= maxSlots) return businessDisposition('NO_CAPACITY', 'BUILD_WORKER_AT_CAPACITY');
 
       let reservationId: string;
       let reserved: ReservationRow | null;

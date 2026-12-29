@@ -2317,11 +2317,37 @@ test('BE-2.1 migrations preserve legacy data and enforce persistence primitives'
       'capacity rejection creates no reservation');
 
     const expiredLeaseFixture = await createBuildFixture('int main(){return 5;}\n', 'lease-expired');
-    const expiredLeaseClaim = await unary(grpcSecondClient, 'claimBuildAttempt', {
-      connection: secondWorkerAck.registered.connection,
-      attempt: { executionId: expiredLeaseFixture.executionId, buildJobId: expiredLeaseFixture.buildJobId, attemptId: expiredLeaseFixture.attemptId, fencingGeneration: '1' },
-      requestId: 'lease-expired-claim', idempotencyKey: 'lease-expired-key', targetProfile: buildProfile,
-    });
+    const secondWorkerId = secondWorkerAck.registered.connection.workerId;
+    const secondLiveCount = await pool.query(
+      `SELECT count(*)::int AS count FROM execution_reservations WHERE "workerId"=$1 AND pool='BUILD'::"WorkerPool" AND status IN ('RESERVED','CLAIMED')`,
+      [secondWorkerId],
+    );
+    assert.equal(secondLiveCount.rows[0].count, 0,
+      'second worker has no durable live reservation before stale observedCapacity check');
+    const prevObservedRow = (await pool.query(
+      'SELECT "resourceCapacity","observedCapacity" FROM worker_registrations WHERE "workerId"=$1',
+      [secondWorkerId],
+    )).rows[0];
+    const staleMaxSlots = prevObservedRow.resourceCapacity.maxSlots;
+    await pool.query(
+      'UPDATE worker_registrations SET "observedCapacity"=$2::jsonb WHERE "workerId"=$1',
+      [secondWorkerId, JSON.stringify({ ...(prevObservedRow.observedCapacity ?? {}), maxSlots: staleMaxSlots, activeSlots: staleMaxSlots })],
+    );
+    let expiredLeaseClaim;
+    try {
+      expiredLeaseClaim = await unary(grpcSecondClient, 'claimBuildAttempt', {
+        connection: secondWorkerAck.registered.connection,
+        attempt: { executionId: expiredLeaseFixture.executionId, buildJobId: expiredLeaseFixture.buildJobId, attemptId: expiredLeaseFixture.attemptId, fencingGeneration: '1' },
+        requestId: 'lease-expired-claim', idempotencyKey: 'lease-expired-key', targetProfile: buildProfile,
+      });
+    } finally {
+      await pool.query(
+        'UPDATE worker_registrations SET "observedCapacity"=$2::jsonb WHERE "workerId"=$1',
+        [secondWorkerId, prevObservedRow.observedCapacity === null ? null : JSON.stringify(prevObservedRow.observedCapacity)],
+      );
+    }
+    assert.equal(expiredLeaseClaim.disposition, 'CLAIMED',
+      'stale observedCapacity.activeSlots must not block claim when durable reservations are zero');
     await pool.query(`UPDATE build_attempts SET "leaseUntil"=clock_timestamp()-interval '1 second' WHERE id='${expiredLeaseFixture.attemptId}'`);
     await assert.rejects(unary(grpcSecondClient, 'renewBuildLease', {
       connection: secondWorkerAck.registered.connection,
