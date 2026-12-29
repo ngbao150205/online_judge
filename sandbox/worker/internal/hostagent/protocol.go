@@ -16,9 +16,11 @@ import (
 )
 
 const (
-	ProtocolVersion = 1
-	MaxRequestBytes = 64 << 10
-	protocolPath    = "/v1"
+	ProtocolVersion              = 1
+	RunBuildInputContractVersion = 2
+	MaxRequestBytes              = 64 << 10
+	MaxImmutableConfigBytes      = 16 << 10
+	protocolPath                 = "/v1"
 )
 
 var supportedOperations = map[string]struct{}{
@@ -29,6 +31,7 @@ var supportedOperations = map[string]struct{}{
 }
 
 var policyKeyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+var languagePattern = regexp.MustCompile(`^[a-z][a-z0-9+.-]{0,31}$`)
 var sha256HexPattern = regexp.MustCompile(`(?i)^[0-9a-f]{64}$`)
 var leaseTokenPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]+\.[A-Za-z0-9_-]{43}$`)
 
@@ -42,7 +45,7 @@ var operationFields = map[string]map[string]struct{}{
 	"ResumeBuild":            fieldSet("executionId", "buildAttemptId", "generation", "workspaceId", "runId", "afterSequence"),
 	"GetBuildResult":         fieldSet("executionId", "buildAttemptId", "generation", "workspaceId", "runId"),
 	"AcknowledgeBuildResult": fieldSet("executionId", "buildAttemptId", "generation", "workspaceId", "runId", "resultDigest", "artifactDisposition"),
-	"RunBuild":               fieldSet("executionId", "buildJobId", "buildAttemptId", "generation", "workerBootId", "workspaceId", "lease", "toolchainProfile", "resourcePolicyId", "sourceRelativePath", "sourceSHA256", "deadline"),
+	"RunBuild":               fieldSet("executionId", "buildJobId", "buildAttemptId", "generation", "workerBootId", "workspaceId", "lease", "buildInputVersion", "language", "immutableConfig", "toolchainProfile", "resourcePolicyId", "sourceRelativePath", "sourceSHA256", "deadline"),
 	"CancelBuild":            fieldSet("executionId", "buildAttemptId", "generation", "workspaceId", "runId", "cancellationId", "reason"),
 }
 
@@ -56,7 +59,7 @@ var requiredOperationFields = map[string][]string{
 	"ResumeBuild":            {"workspaceId", "runId", "afterSequence"},
 	"GetBuildResult":         {"workspaceId", "runId"},
 	"AcknowledgeBuildResult": {"workspaceId", "runId", "resultDigest", "artifactDisposition"},
-	"RunBuild":               {"workerBootId", "workspaceId", "lease", "toolchainProfile", "resourcePolicyId", "sourceRelativePath", "sourceSHA256", "deadline"},
+	"RunBuild":               {"buildJobId", "workerBootId", "workspaceId", "lease", "buildInputVersion", "language", "immutableConfig", "toolchainProfile", "resourcePolicyId", "sourceRelativePath", "sourceSHA256", "deadline"},
 	"CancelBuild":            {"workspaceId", "runId", "cancellationId", "reason"},
 }
 
@@ -270,6 +273,22 @@ func validateCommonOperationFields(body []byte, operation string) error {
 	}
 	for _, required := range requiredOperationFields[operation] {
 		if _, ok := fields[required]; !ok {
+			return ErrProtocolRequest
+		}
+	}
+	if operation == "RunBuild" {
+		var inputVersion int
+		if json.Unmarshal(fields["buildInputVersion"], &inputVersion) != nil || inputVersion != RunBuildInputContractVersion {
+			return ErrProtocolRequest
+		}
+		var language string
+		if json.Unmarshal(fields["language"], &language) != nil || !languagePattern.MatchString(language) {
+			return ErrProtocolRequest
+		}
+		rawImmutableConfig := fields["immutableConfig"]
+		immutableConfig := bytes.TrimSpace(rawImmutableConfig)
+		if len(rawImmutableConfig) == 0 || len(rawImmutableConfig) > MaxImmutableConfigBytes ||
+			len(immutableConfig) == 0 || immutableConfig[0] != '{' || !json.Valid(immutableConfig) {
 			return ErrProtocolRequest
 		}
 	}

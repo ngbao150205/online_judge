@@ -126,6 +126,7 @@ func invalidSource(code string) error {
 func ValidateBuildInput(raw BackendBuildInput) (Input, error) {
 	var config ImmutableConfiguration
 	decoder := json.NewDecoder(bytes.NewReader(raw.ImmutableConfig))
+	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&config); err != nil {
 		return Input{}, invalidConfiguration("BUILD_CONFIG_INVALID_JSON", err)
 	}

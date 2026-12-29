@@ -494,6 +494,8 @@ func executeAttempt(
 			WorkspaceID:        ws.WorkspaceID,
 			LeaseID:            claim.GetLeaseId(),
 			LeaseToken:         claim.GetLeaseToken(),
+			Language:           validatedInput.Language,
+			ImmutableConfig:    json.RawMessage(append([]byte(nil), inputResp.GetImmutableConfig()...)),
 			ToolchainProfile:   attempt.targetProfile,
 			ResourcePolicyID:   resourcePolicyID,
 			SourceRelativePath: srcRelPath,

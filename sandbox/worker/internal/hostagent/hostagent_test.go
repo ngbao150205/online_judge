@@ -312,3 +312,79 @@ func TestProtocolPreservesOperationAfterDisconnectAndSupportsNDJSON(t *testing.T
 		t.Fatalf("disconnect-safe stream failed: called=%v status=%d content-type=%q body=%q", called, response.Code, response.Header().Get("Content-Type"), response.Body.String())
 	}
 }
+
+func TestRunBuildProtocolRequiresVersionedImmutableInputContract(t *testing.T) {
+	peer := AuthenticatedPeer{workerID: "actual-worker", pool: "BUILD"}
+	called := 0
+	handler := NewProtocolHandler(map[string]OperationHandler{
+		"RunBuild": func(_ context.Context, _ AuthenticatedPeer, _ RequestEnvelope, body []byte) (OperationResult, error) {
+			called++
+			if _, err := DecodeRequest[RunBuildRequest](body); err != nil {
+				return OperationResult{}, err
+			}
+			return OperationResult{Data: map[string]bool{"accepted": true}}, nil
+		},
+	})
+	base := map[string]any{
+		"apiVersion": ProtocolVersion, "requestId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+		"operation": "RunBuild", "workerId": "actual-worker",
+		"executionId":    "10000000-0000-4000-8000-000000000001",
+		"buildJobId":     "20000000-0000-4000-8000-000000000002",
+		"buildAttemptId": "30000000-0000-4000-8000-000000000003", "generation": "7",
+		"workerBootId": "50000000-0000-4000-8000-000000000005",
+		"workspaceId":  "40000000-0000-4000-8000-000000000004",
+		"lease": map[string]string{
+			"leaseId":    "60000000-0000-4000-8000-000000000006",
+			"leaseToken": "lease.0123456789abcdef0123456789abcdef0123456789a",
+		},
+		"buildInputVersion": RunBuildInputContractVersion,
+		"language":          "cpp",
+		"immutableConfig":   json.RawMessage(`{"schemaVersion":1,"language":"cpp"}`),
+		"toolchainProfile":  "linux-amd64-cpp-gcc14", "resourcePolicyId": "default-v1",
+		"sourceRelativePath": "main.cpp",
+		"sourceSHA256":       strings.Repeat("a", 64),
+		"deadline":           "2030-01-01T00:00:00Z",
+	}
+	post := func(payload map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, protocolPath, bytes.NewReader(encoded))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(context.WithValue(req.Context(), peerContextKey{}, peer))
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		return response
+	}
+	if response := post(base); response.Code != http.StatusOK {
+		t.Fatalf("valid immutable RunBuild request status=%d body=%s", response.Code, response.Body.String())
+	}
+	invalidCases := map[string]func(map[string]any){
+		"missing build job":           func(body map[string]any) { delete(body, "buildJobId") },
+		"missing language":            func(body map[string]any) { delete(body, "language") },
+		"missing immutable config":    func(body map[string]any) { delete(body, "immutableConfig") },
+		"old input contract":          func(body map[string]any) { body["buildInputVersion"] = 1 },
+		"non-object immutable config": func(body map[string]any) { body["immutableConfig"] = []any{"not", "an", "object"} },
+		"invalid language":            func(body map[string]any) { body["language"] = "CPP;DROP" },
+		"oversized immutable config": func(body map[string]any) {
+			body["immutableConfig"] = json.RawMessage(`{"padding":"` + strings.Repeat("x", MaxImmutableConfigBytes) + `"}`)
+		},
+	}
+	for name, mutate := range invalidCases {
+		t.Run(name, func(t *testing.T) {
+			payload := make(map[string]any, len(base))
+			for key, value := range base {
+				payload[key] = value
+			}
+			mutate(payload)
+			if response := post(payload); response.Code < 400 {
+				t.Fatalf("invalid RunBuild request was accepted: %s", response.Body.String())
+			}
+		})
+	}
+	if called != 1 {
+		t.Fatalf("only the valid request should reach handler, got %d calls", called)
+	}
+}

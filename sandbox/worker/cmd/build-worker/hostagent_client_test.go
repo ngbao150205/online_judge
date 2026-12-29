@@ -71,6 +71,19 @@ func TestHostAgentClientLifecycleOverUDS(t *testing.T) {
 		case "AcquireWorkspace":
 			data = map[string]any{"workspaceId": wsID}
 		case "RunBuild":
+			if body["buildInputVersion"] != float64(2) || body["language"] != "cpp" {
+				http.Error(w, "missing immutable build input contract", http.StatusBadRequest)
+				return
+			}
+			immutableConfig, ok := body["immutableConfig"].(map[string]any)
+			if !ok || immutableConfig["schemaVersion"] != float64(1) || immutableConfig["language"] != "cpp" {
+				http.Error(w, "immutableConfig must be embedded as a JSON object", http.StatusBadRequest)
+				return
+			}
+			if body["buildJobId"] != "22222222-2222-4222-8222-222222222222" {
+				http.Error(w, "buildJobId was not bound to RunBuild", http.StatusBadRequest)
+				return
+			}
 			data = map[string]any{"runId": runID}
 		case "GetBuildResult":
 			data = map[string]any{
@@ -136,6 +149,8 @@ func TestHostAgentClientLifecycleOverUDS(t *testing.T) {
 		WorkspaceID:        ws.WorkspaceID,
 		LeaseID:            leaseID,
 		LeaseToken:         leaseToken,
+		Language:           "cpp",
+		ImmutableConfig:    json.RawMessage(`{"schemaVersion":1,"language":"cpp"}`),
 		ToolchainProfile:   "linux-amd64-cpp-gcc14",
 		ResourcePolicyID:   "default",
 		SourceRelativePath: "main.cpp",
@@ -144,6 +159,14 @@ func TestHostAgentClientLifecycleOverUDS(t *testing.T) {
 	})
 	if err != nil || run.RunID != runID {
 		t.Fatalf("RunBuild failed: run=%+v err=%v", run, err)
+	}
+	if _, err := client.RunBuild(ctx, "a0000000-0000-4000-8000-000000000007", identity, RunBuildRequest{
+		WorkerBootID: bootID, WorkspaceID: ws.WorkspaceID, LeaseID: leaseID, LeaseToken: leaseToken,
+		Language: "cpp", ToolchainProfile: "linux-amd64-cpp-gcc14", ResourcePolicyID: "default",
+		SourceRelativePath: "main.cpp", SourceSHA256: shaHex,
+		Deadline: time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano),
+	}); err == nil {
+		t.Fatal("RunBuild must reject missing immutableConfig before sending UDS request")
 	}
 	res, err := client.GetBuildResult(ctx, "a0000000-0000-4000-8000-000000000003", identity, ws.WorkspaceID, run.RunID)
 	if err != nil || res.Status != "SUCCEEDED" {

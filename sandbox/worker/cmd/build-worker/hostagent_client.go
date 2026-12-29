@@ -14,6 +14,7 @@ import (
 
 	workerv1 "kltn-worker/gen/judge/worker/v1"
 	"kltn-worker/internal/build"
+	"kltn-worker/internal/hostagent"
 )
 
 const (
@@ -58,6 +59,8 @@ type RunBuildRequest struct {
 	WorkspaceID        string
 	LeaseID            string
 	LeaseToken         string
+	Language           string
+	ImmutableConfig    json.RawMessage
 	ToolchainProfile   string
 	ResourcePolicyID   string
 	SourceRelativePath string
@@ -269,21 +272,30 @@ func (c *hostAgentClient) RunBuild(
 	if err != nil {
 		return RunBuildResponse{}, fmt.Errorf("RunBuild: %w", err)
 	}
+	if strings.TrimSpace(identity.BuildJobID) == "" {
+		return RunBuildResponse{}, errors.New("RunBuild: buildJobId is required")
+	}
+	if strings.TrimSpace(req.Language) == "" || len(req.ImmutableConfig) == 0 ||
+		len(req.ImmutableConfig) > hostagent.MaxImmutableConfigBytes || !json.Valid(req.ImmutableConfig) ||
+		bytes.TrimSpace(req.ImmutableConfig)[0] != '{' {
+		return RunBuildResponse{}, errors.New("RunBuild: language and valid immutableConfig object are required")
+	}
 	fields := map[string]any{
 		"executionId":        identity.ExecutionID,
+		"buildJobId":         identity.BuildJobID,
 		"buildAttemptId":     identity.BuildAttemptID,
 		"generation":         fmt.Sprintf("%d", identity.Generation),
 		"workerBootId":       req.WorkerBootID,
 		"workspaceId":        req.WorkspaceID,
 		"lease":              lease,
+		"buildInputVersion":  hostagent.RunBuildInputContractVersion,
+		"language":           req.Language,
+		"immutableConfig":    json.RawMessage(bytes.Clone(req.ImmutableConfig)),
 		"toolchainProfile":   req.ToolchainProfile,
 		"resourcePolicyId":   req.ResourcePolicyID,
 		"sourceRelativePath": req.SourceRelativePath,
 		"sourceSHA256":       req.SourceSHA256,
 		"deadline":           req.Deadline,
-	}
-	if identity.BuildJobID != "" {
-		fields["buildJobId"] = identity.BuildJobID
 	}
 	var resp RunBuildResponse
 	if err := c.call(ctx, requestID, "RunBuild", fields, &resp); err != nil {

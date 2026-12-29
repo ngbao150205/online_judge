@@ -217,19 +217,55 @@ func TestBuildExecutorRejectsMissingStrategy(t *testing.T) {
 }
 
 func TestBuildExecutorDoesNotAcceptPlanOrCommandFromBackendConfig(t *testing.T) {
-	raw := validBackendInput(t, "cpp")
-	var config map[string]json.RawMessage
-	if err := json.Unmarshal(raw.ImmutableConfig, &config); err != nil {
-		t.Fatal(err)
+	tests := map[string]func(map[string]json.RawMessage){
+		"backend supplied plan": func(config map[string]json.RawMessage) {
+			config["plan"] = json.RawMessage(
+				`{"executable":"sh","arguments":["-c","touch /host"]}`,
+			)
+		},
+		"backend supplied executable": func(config map[string]json.RawMessage) {
+			config["executable"] = json.RawMessage(`"sh"`)
+		},
 	}
-	config["plan"] = json.RawMessage(`{"executable":"sh","arguments":["-c","touch /host"]}`)
-	config["executable"] = json.RawMessage(`"sh"`)
-	raw.ImmutableConfig, _ = json.Marshal(config)
-	sandbox := &fakeSandbox{result: SandboxResult{Evidence: settledEvidence()}}
-	result := testBuildExecutor(t, sandbox).Execute(context.Background(), raw)
-	if result.Disposition != DispositionSucceeded || sandbox.calls != 1 || sandbox.input.Plan.Executable != "g++" ||
-		!sameStrings(sandbox.input.Plan.Arguments, []string{"-std=c++20", "-O2", "-pipe", "main.cpp", "-o", "solution"}) {
-		t.Fatalf("request-controlled command affected plan: result=%+v plan=%+v", result, sandbox.input.Plan)
+
+	for name, inject := range tests {
+		t.Run(name, func(t *testing.T) {
+			raw := validBackendInput(t, "cpp")
+
+			var config map[string]json.RawMessage
+			if err := json.Unmarshal(raw.ImmutableConfig, &config); err != nil {
+				t.Fatal(err)
+			}
+
+			inject(config)
+
+			encoded, err := json.Marshal(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw.ImmutableConfig = encoded
+
+			sandbox := &fakeSandbox{
+				result: SandboxResult{
+					Evidence: settledEvidence(),
+				},
+			}
+
+			result := testBuildExecutor(t, sandbox).Execute(
+				context.Background(),
+				raw,
+			)
+
+			if result.FailureKind != FailureConfigurationError ||
+				result.FailureCode != "BUILD_CONFIG_INVALID_JSON" ||
+				sandbox.calls != 0 {
+				t.Fatalf(
+					"backend-controlled build configuration was not rejected: result=%+v sandbox.calls=%d",
+					result,
+					sandbox.calls,
+				)
+			}
+		})
 	}
 }
 

@@ -140,3 +140,20 @@ func TestValidateBuildInputBindsFetchedConfigToClaim(t *testing.T) {
 		t.Fatalf("config from a different claim profile was accepted: %v", err)
 	}
 }
+
+func TestValidateBuildInputRejectsUnknownImmutableConfigFields(t *testing.T) {
+	raw := validBackendInput(t, "cpp")
+	var config map[string]any
+	if err := json.Unmarshal(raw.ImmutableConfig, &config); err != nil {
+		t.Fatal(err)
+	}
+	config["unrecognizedPolicyOverride"] = true
+	encoded, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.ImmutableConfig = encoded
+	if _, err := ValidateBuildInput(raw); err == nil {
+		t.Fatal("expected unknown immutable config field to be rejected")
+	}
+}

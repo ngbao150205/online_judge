@@ -2,6 +2,7 @@ package hostagent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"time"
@@ -18,22 +19,25 @@ type WorkspaceLease struct {
 // RunBuildRequest mirrors the validated JSON fields declared for the RunBuild
 // operation in protocol.go (including envelope fields so strict decoding succeeds).
 type RunBuildRequest struct {
-	APIVersion         int            `json:"apiVersion"`
-	RequestID          string         `json:"requestId"`
-	Operation          string         `json:"operation"`
-	WorkerID           string         `json:"workerId"`
-	ExecutionID        string         `json:"executionId"`
-	BuildJobID         string         `json:"buildJobId,omitempty"`
-	BuildAttemptID     string         `json:"buildAttemptId"`
-	Generation         string         `json:"generation"`
-	WorkerBootID       string         `json:"workerBootId"`
-	WorkspaceID        string         `json:"workspaceId"`
-	Lease              WorkspaceLease `json:"lease"`
-	ToolchainProfile   string         `json:"toolchainProfile"`
-	ResourcePolicyID   string         `json:"resourcePolicyId"`
-	SourceRelativePath string         `json:"sourceRelativePath"`
-	SourceSHA256       string         `json:"sourceSHA256"`
-	Deadline           string         `json:"deadline"`
+	APIVersion         int             `json:"apiVersion"`
+	RequestID          string          `json:"requestId"`
+	Operation          string          `json:"operation"`
+	WorkerID           string          `json:"workerId"`
+	ExecutionID        string          `json:"executionId"`
+	BuildJobID         string          `json:"buildJobId,omitempty"`
+	BuildAttemptID     string          `json:"buildAttemptId"`
+	Generation         string          `json:"generation"`
+	WorkerBootID       string          `json:"workerBootId"`
+	WorkspaceID        string          `json:"workspaceId"`
+	Lease              WorkspaceLease  `json:"lease"`
+	BuildInputVersion  int             `json:"buildInputVersion"`
+	Language           string          `json:"language"`
+	ImmutableConfig    json.RawMessage `json:"immutableConfig"`
+	ToolchainProfile   string          `json:"toolchainProfile"`
+	ResourcePolicyID   string          `json:"resourcePolicyId"`
+	SourceRelativePath string          `json:"sourceRelativePath"`
+	SourceSHA256       string          `json:"sourceSHA256"`
+	Deadline           string          `json:"deadline"`
 }
 
 // BuildExecutor is implemented by *BuildRunner and allows injecting fakes in tests.
@@ -41,8 +45,8 @@ type BuildExecutor interface {
 	RunBuild(ctx context.Context, input build.Input) build.SandboxResult
 }
 
-// BuildInputResolver resolves trusted host-side workspace paths, source bytes,
-// and BuildPlan from a validated RunBuild request.
+// BuildInputResolver resolves and validates host-side source bytes and immutable build input
+// from a validated RunBuild request.
 type BuildInputResolver func(ctx context.Context, peer AuthenticatedPeer, env RequestEnvelope, req RunBuildRequest) (build.Input, error)
 
 // NewRunBuildHandler adapts BuildExecutor to the Host Agent OperationHandler

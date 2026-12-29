@@ -249,55 +249,61 @@ func main() {
 
 func makeWorkspaceInputResolver() hostagent.BuildInputWithWorkspaceResolver {
 	return func(_ context.Context, _ hostagent.AuthenticatedPeer, _ hostagent.RequestEnvelope, req hostagent.RunBuildRequest, hostWorkspacePath string) (build.Input, error) {
+		if req.BuildInputVersion != hostagent.RunBuildInputContractVersion {
+			return build.Input{}, fmt.Errorf("%w: unsupported build input contract version", hostagent.ErrProtocolRequest)
+		}
 		gen, err := strconv.ParseUint(req.Generation, 10, 64)
-		if err != nil {
+		if err != nil || gen == 0 {
 			return build.Input{}, fmt.Errorf("%w: invalid generation", hostagent.ErrProtocolRequest)
 		}
-
-		srcBytes, err := readSourceNoFollowAt(hostWorkspacePath, req.SourceRelativePath, 4<<20)
+		if req.BuildJobID == "" || req.Language == "" || len(req.ImmutableConfig) == 0 ||
+			len(req.ImmutableConfig) > hostagent.MaxImmutableConfigBytes {
+			return build.Input{}, fmt.Errorf("%w: incomplete immutable build input", hostagent.ErrProtocolRequest)
+		}
+		expectedSourcePath, err := sourceRelativePathForLanguage(req.Language)
+		if err != nil || req.SourceRelativePath != expectedSourcePath {
+			return build.Input{}, fmt.Errorf("%w: source path does not match build language", hostagent.ErrProtocolRequest)
+		}
+		srcBytes, err := readSourceNoFollowAt(hostWorkspacePath, req.SourceRelativePath, 64<<10)
 		if err != nil {
 			return build.Input{}, err
 		}
-
-		expectedHex := strings.ToLower(strings.TrimSpace(req.SourceSHA256))
-		sum := sha256.Sum256(srcBytes)
-		if hex.EncodeToString(sum[:]) != expectedHex {
-			return build.Input{}, fmt.Errorf("%w: source SHA-256 mismatch", hostagent.ErrProtocolRequest)
+		expectedDigest, err := hex.DecodeString(strings.TrimSpace(req.SourceSHA256))
+		if err != nil || len(expectedDigest) != sha256.Size {
+			return build.Input{}, fmt.Errorf("%w: invalid source SHA-256", hostagent.ErrProtocolRequest)
 		}
-
-		cleanSrc := filepath.Clean(req.SourceRelativePath)
-		plan := build.BuildPlan{
-			Executable:       "/usr/local/bin/g++",
-			Arguments:        []string{"-std=c++20", "-O2", "/workspace/" + cleanSrc, "-o", "/workspace/solution"},
-			WorkingDirectory: "/workspace",
-			Artifact: build.ArtifactOutputSpec{
-				Kind:  "EXECUTABLE",
-				Paths: []string{"solution"},
+		validated, err := build.ValidateBuildInput(build.BackendBuildInput{
+			Source: srcBytes, ExpectedSHA256: expectedDigest, Language: req.Language,
+			ImmutableConfig: append([]byte(nil), req.ImmutableConfig...),
+			ClaimedAttempt: build.AttemptIdentity{
+				ExecutionID: req.ExecutionID, BuildJobID: req.BuildJobID,
+				BuildAttemptID: req.BuildAttemptID, Generation: gen,
 			},
+			ClaimedProfile: req.ToolchainProfile,
+		})
+		if err != nil {
+			return build.Input{}, fmt.Errorf("%w: immutable build input validation failed: %v", hostagent.ErrProtocolRequest, err)
 		}
-		if strings.Contains(strings.ToLower(req.ToolchainProfile), "python") {
-			plan = build.BuildPlan{
-				Executable:       "python3.12",
-				Arguments:        []string{"-m", "py_compile", "/workspace/" + cleanSrc},
-				WorkingDirectory: "/workspace",
-				Artifact: build.ArtifactOutputSpec{
-					Kind:  "SOURCE",
-					Paths: []string{cleanSrc},
-				},
-			}
+		if validated.Artifact.Platform != "linux/amd64" {
+			return build.Input{}, fmt.Errorf("%w: target platform must be linux/amd64", hostagent.ErrProtocolRequest)
 		}
+		requestDeadline, err := time.Parse(time.RFC3339Nano, req.Deadline)
+		if err != nil || !requestDeadline.Equal(validated.DeadlineAt) {
+			return build.Input{}, fmt.Errorf("%w: request deadline differs from immutable configuration", hostagent.ErrProtocolRequest)
+		}
+		validated.WorkspaceID = req.WorkspaceID
+		return validated, nil
+	}
+}
 
-		return build.Input{
-			ExecutionID:    req.ExecutionID,
-			BuildAttemptID: req.BuildAttemptID,
-			Generation:     gen,
-			WorkspaceID:    req.WorkspaceID,
-			Profile:        req.ToolchainProfile,
-			PolicyVersion:  req.ResourcePolicyID,
-			Source:         srcBytes,
-			SourceSHA256:   sum,
-			Plan:           plan,
-		}, nil
+func sourceRelativePathForLanguage(language string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(language)) {
+	case "cpp":
+		return "main.cpp", nil
+	case "python":
+		return "main.py", nil
+	default:
+		return "", fmt.Errorf("unsupported build language %q", language)
 	}
 }
 

@@ -24,8 +24,8 @@ const (
 	defaultBackendCallTimeout  = 15 * time.Second
 )
 
-// BuildInputWithWorkspaceResolver resolves trusted host-side source bytes and BuildPlan
-// from a validated RunBuild request and the authoritative local workspace directory path.
+// BuildInputWithWorkspaceResolver resolves trusted host-side source bytes and validates
+// immutable backend input against a RunBuild request and the authoritative workspace path.
 type BuildInputWithWorkspaceResolver func(ctx context.Context, peer AuthenticatedPeer, env RequestEnvelope, req RunBuildRequest, hostWorkspacePath string) (build.Input, error)
 
 // BuildSessionConfig configures the in-memory session store backing Host Agent UDS handlers.
@@ -58,7 +58,7 @@ type RunSettlement struct {
 	WorkspaceID string
 	Status      string
 	DigestHex   string
-	Observed  bool
+	Observed    bool
 }
 
 type AcquireWorkspaceRequest struct {
