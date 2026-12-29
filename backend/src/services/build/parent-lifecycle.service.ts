@@ -12,7 +12,13 @@ import {
 
 type DbLike = Pick<PrismaClient, '$queryRaw' | '$transaction'>;
 
-type CandidateRow = { id: string };
+export interface ParentLifecycleCursor {
+  deadlineAt: Date;
+  createdAt: Date;
+  id: string;
+}
+
+type CandidateRow = ParentLifecycleCursor;
 
 type ExecutionMetaRow = {
   type: 'PLAYGROUND' | 'PROBLEM_TRIAL' | 'PROBLEM_SUBMIT';
@@ -41,9 +47,11 @@ type BuildAttemptRow = {
 
 export interface ReconcileParentLifecyclesOptions {
   limit?: number;
+  cursor?: ParentLifecycleCursor | null;
 }
 
 export interface ReconcileParentLifecyclesResult {
+  nextCursor: ParentLifecycleCursor | null;
   scanned: number;
   advancedToDispatching: number;
   closedForDeadlineOrFailure: number;
@@ -110,9 +118,23 @@ export async function reconcileParentLifecycles(
   options: ReconcileParentLifecyclesOptions = {},
 ): Promise<ReconcileParentLifecyclesResult> {
   const limit = normalizeLimit(options.limit);
+  const cursor = options.cursor;
+
+  // Advance through waiting candidates instead of repeatedly
+  // scanning the same prefix of the eligible parent set.
+  const cursorPredicate = cursor
+    ? Prisma.sql`
+        AND (ie."deadlineAt", ie."createdAt", ie.id) >
+            (${cursor.deadlineAt}::timestamptz,
+             ${cursor.createdAt}::timestamptz,
+             ${cursor.id}::uuid)
+      `
+    : Prisma.empty;
 
   const candidates = await db.$queryRaw<CandidateRow[]>(Prisma.sql`
-    SELECT ie.id::text AS id
+    SELECT ie.id::text AS id,
+           ie."deadlineAt",
+           ie."createdAt"
     FROM interactive_executions ie
     LEFT JOIN build_jobs bj ON bj."executionId" = ie.id
     WHERE ie.status IN (
@@ -136,11 +158,17 @@ export async function reconcileParentLifecycles(
         )
         OR ie.status = 'FINALIZING'::"ParentStatus"
       )
-    ORDER BY ie."deadlineAt" ASC, ie."createdAt" ASC
+    ${cursorPredicate}
+    ORDER BY ie."deadlineAt" ASC, ie."createdAt" ASC, ie.id ASC
     LIMIT ${limit}
   `);
 
   const result: ReconcileParentLifecyclesResult = {
+    // Reset at the end of a sweep so previously waiting parents
+    // and newly eligible earlier candidates are revisited.
+    nextCursor: candidates.length === limit
+      ? (candidates[candidates.length - 1] ?? null)
+      : null,
     scanned: candidates.length,
     advancedToDispatching: 0,
     closedForDeadlineOrFailure: 0,

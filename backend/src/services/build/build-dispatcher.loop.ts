@@ -9,7 +9,10 @@ import {
 } from './build-command-queue.service.js';
 import { publishPendingBuildRequests } from './build-outbox-publisher.service.js';
 import { consumeParentCancellationEvents } from './parent-cancellation-consumer.service.js';
-import { reconcileParentLifecycles } from './parent-lifecycle.service.js';
+import {
+  reconcileParentLifecycles,
+  type ParentLifecycleCursor,
+} from './parent-lifecycle.service.js';
 
 export interface BuildOutboxPublisherLoopOptions {
   enabled: boolean;
@@ -79,6 +82,7 @@ export function startBuildDispatcherLoop(
   let publishing = false;
   let cancelling = false;
   let reconcilingParents = false;
+  let parentLifecycleCursor: ParentLifecycleCursor | null = null;
   let inflightDispatch: Promise<void> | null = null;
   let inflightReclaim: Promise<void> | null = null;
   let inflightPublish: Promise<void> | null = null;
@@ -196,8 +200,12 @@ export function startBuildDispatcherLoop(
   const runParentLifecycleTick = (): Promise<void> => {
     if (!enableParentLifecycle || closed || reconcilingParents) return inflightParentReconcile ?? Promise.resolve();
     reconcilingParents = true;
-    const task = reconcileParentLifecycles(prisma, { limit: batchLimit })
+    const task = reconcileParentLifecycles(prisma, {
+      limit: batchLimit,
+      cursor: parentLifecycleCursor,
+    })
       .then((res) => {
+        parentLifecycleCursor = res.nextCursor;
         const active = res.advancedToDispatching
           + res.closedForDeadlineOrFailure
           + res.finalizedCompleted
