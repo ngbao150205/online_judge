@@ -79,6 +79,20 @@ rollback() {
 }
 trap rollback ERR
 
+wait_https() {
+  local path=$1 attempt
+  for attempt in {1..30}; do
+    if curl --fail --silent --show-error --max-time 20 \
+      --connect-to "judge.best:443:$alb:443" "https://judge.best$path" >/dev/null 2>&1; then
+      printf 'HTTPS_OK path=%s attempt=%s\n' "$path" "$attempt"
+      return 0
+    fi
+    if [[ "$attempt" != 30 ]]; then sleep 10; fi
+  done
+  printf 'HTTPS_NOT_READY path=%s after 30 attempts.\n' "$path" >&2
+  return 1
+}
+
 kubectl --context "$context" -n "$namespace" rollout status deployment/backend --timeout=300s
 kubectl --context "$context" -n "$namespace" rollout status deployment/frontend --timeout=300s
 kubectl --context "$context" -n "$namespace" set image deployment/backend "backend=$backend_image"
@@ -89,10 +103,8 @@ kubectl --context "$context" -n "$namespace" rollout status deployment/frontend 
 alb=$(kubectl --context "$context" -n "$namespace" get ingress online-judge \
   -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
 [[ "$alb" == *.elb.amazonaws.com ]] || { printf 'ALB DNS not ready.\n' >&2; false; }
-curl --fail --silent --show-error --max-time 20 \
-  --connect-to "judge.best:443:$alb:443" https://judge.best/health >/dev/null
-curl --fail --silent --show-error --max-time 20 \
-  --connect-to "judge.best:443:$alb:443" https://judge.best/ >/dev/null
+wait_https /health
+wait_https /
 
 kubectl --context "$context" -n "$namespace" annotate deployment/backend \
   "online-judge/release-commit=$sha" --overwrite
