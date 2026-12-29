@@ -604,33 +604,30 @@ func executeAttempt(
 			outcome.BuildJobStatus = reportResp.GetBuildJobStatus()
 			outcome.ReportDisposition = reportResp.GetDisposition().String()
 
-			if uploadErr != nil {
-				if reportResp.GetDisposition() == workerv1.MessageDisposition_ACCEPTED || reportResp.GetDisposition() == workerv1.MessageDisposition_DUPLICATE {
-					return outcome, &attemptOutcomeReportedError{
-						disposition:   reportResp.GetDisposition(),
-						safeErrorCode: reportResp.GetSafeErrorCode(),
-						err:           fmt.Errorf("artifact upload failed: %w", uploadErr),
-					}
+			committedSuccess, receiptErr := validateBuildReportReceipt(
+				reportReq.GetStatus(), reportResp,
+			)
+			if receiptErr != nil {
+				if uploadErr != nil {
+					return outcome, errors.Join(uploadErr, receiptErr)
 				}
-				return outcome, fmt.Errorf("artifact upload failed: %w", uploadErr)
+				return outcome, receiptErr
 			}
-			if reportResp.GetDisposition() != workerv1.MessageDisposition_ACCEPTED && reportResp.GetDisposition() != workerv1.MessageDisposition_DUPLICATE {
-				return outcome, &reportRejectedError{
+
+			reportAccepted = true
+			if !committedSuccess {
+				failure := errors.New("backend committed failed build outcome")
+				if uploadErr != nil {
+					failure = fmt.Errorf("artifact upload failed: %w", uploadErr)
+				}
+				return outcome, &attemptOutcomeReportedError{
 					disposition:   reportResp.GetDisposition(),
 					safeErrorCode: reportResp.GetSafeErrorCode(),
+					err:           failure,
 				}
 			}
-			reportAccepted = true
-			if reportedStatus == workerv1.BuildResultStatus_BUILD_RESULT_SUCCEEDED {
-				if reportResp.GetArtifactLifecycle() != "READY" {
-					return outcome, &attemptOutcomeReportedError{
-						disposition:   reportResp.GetDisposition(),
-						safeErrorCode: reportResp.GetSafeErrorCode(),
-						err:           fmt.Errorf("backend did not mark artifact READY: %s", reportResp.GetSafeErrorCode()),
-					}
-				}
-				releaseReason = "BUILD_COMPLETE"
-			}
+
+			releaseReason = "BUILD_COMPLETE"
 		} else if res.Status == "SUCCEEDED" {
 			releaseReason = "BUILD_COMPLETE"
 		}
