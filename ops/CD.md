@@ -33,7 +33,9 @@ APPLY_RELEASE=YES ACK_DB_COMPATIBLE=YES ./ops/deploy-release.sh apply <40-ky-tu-
 
 Lệnh `check` chỉ đọc trạng thái AWS/Kubernetes và hiển thị image cũ/mới.
 Lệnh `apply` cập nhật backend, chờ Ready, rồi frontend, chờ Ready và thử HTTPS
-qua ALB hiện tại. Nếu bước nào lỗi, script cố gắng đưa hai deployment về image
+qua ALB hiện tại. ALB có thể cần vài chục giây để chuyển target sau khi Pod
+Ready, nên script chờ tối đa khoảng 5 phút cho từng URL. Nếu bước nào lỗi,
+script cố gắng đưa hai deployment về image
 trước đó. Xem lại trạng thái Pod và health sau lỗi để chắc chắn rollback thành
 công. Script **không chạy migration DB**; nếu commit đổi `backend/prisma`, phải
 kiểm tra migration và khả năng tương thích trước khi đặt
