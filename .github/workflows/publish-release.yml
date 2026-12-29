@@ -16,6 +16,9 @@ jobs:
     if: github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    env:
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/ci
+      JWT_SECRET: ci-test-only-secret
     steps:
       - uses: actions/checkout@v6
 
