@@ -82,12 +82,18 @@ type Input struct {
 	WorkspacePath  string
 	ProcessUID     uint32
 	ProcessGID     uint32
-	Language       string
-	Profile        string
-	PolicyVersion  string
-	DeadlineAt     time.Time
-	Limits         Limits
-	Artifact       ArtifactConfiguration
+	// Workspace quota evidence is populated by the Host Agent from its
+	// authoritative scratch provider, never from the Backend request.
+	WorkspaceQuotaEnforced   bool
+	WorkspaceQuotaLimitBytes uint64
+	WorkspaceQuotaUsageBytes uint64
+	WorkspaceQgroupID        string
+	Language                 string
+	Profile                  string
+	PolicyVersion            string
+	DeadlineAt               time.Time
+	Limits                   Limits
+	Artifact                 ArtifactConfiguration
 	// Plan is populated by BuildExecutor from the trusted registry and strategy
 	// catalog immediately before the sandbox call. It is never decoded from the
 	// Backend request/config payload. Sandbox implementations must treat it as

@@ -31,10 +31,13 @@ func TestContainerdSandboxRuntimeValidationAndPrepare(t *testing.T) {
 			BuildAttemptID: "33333333-3333-4333-8333-333333333333",
 			Generation:     1,
 		},
-		TargetProfile:  "cpp20",
-		ReadOnlyRootFS: true,
-		DisableNetwork: true,
-		MemoryLimitMiB: 512,
+		TargetProfile:   "cpp20",
+		ReadOnlyRootFS:  true,
+		DisableNetwork:  true,
+		MemoryLimitMiB:  512,
+		PidsLimit:       64,
+		CPUQuotaMicros:  100000,
+		CPUPeriodMicros: 100000,
 	}
 	if err := rt.Prepare(context.Background(), spec); err != nil {
 		t.Fatalf("expected prepare success, got %v", err)

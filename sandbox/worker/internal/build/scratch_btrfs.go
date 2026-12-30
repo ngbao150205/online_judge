@@ -657,26 +657,83 @@ func parseBtrfsSysfsQuotaValues(enabled, mode, inconsistent string) error {
 	return nil
 }
 
-func parseBtrfsQgroupRow(output, qgroup string) (rfer uint64, excl uint64, present bool, err error) {
-	if strings.Contains(strings.ToLower(output), "inconsistent") {
-		return 0, 0, false, errBtrfsQgroupInconsistent
+func parseBtrfsQgroupRow(output, qgroup string) (rfer, excl uint64, present bool, err error) {
+	isValidQgroupID := func(id string) bool {
+		level, subvol, ok := strings.Cut(id, "/")
+		if !ok || level == "" || subvol == "" || strings.Contains(subvol, "/") {
+			return false
+		}
+		if _, parseErr := strconv.ParseUint(level, 10, 64); parseErr != nil {
+			return false
+		}
+		if _, parseErr := strconv.ParseUint(subvol, 10, 64); parseErr != nil {
+			return false
+		}
+		return true
 	}
-	for _, line := range strings.Split(output, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 1 || fields[0] != qgroup {
+
+	if !isValidQgroupID(qgroup) {
+		return 0, 0, false, fmt.Errorf("invalid btrfs qgroup id %q", qgroup)
+	}
+
+	for lineNum, rawLine := range strings.Split(output, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
 			continue
 		}
+
+		lower := strings.ToLower(line)
+		if strings.Contains(lower, "inconsistent") || strings.Contains(lower, "rescan is running") {
+			return 0, 0, false, fmt.Errorf("%w: %s", errBtrfsQgroupInconsistent, line)
+		}
+		if strings.HasPrefix(lower, "warning:") || strings.HasPrefix(lower, "error:") {
+			return 0, 0, false, fmt.Errorf("btrfs qgroup output line %d reported message: %s", lineNum+1, line)
+		}
+
+		fields := strings.Fields(line)
+		if strings.EqualFold(fields[0], "qgroupid") {
+			continue
+		}
+		hasDash := false
+		isRule := true
+		for _, r := range line {
+			switch r {
+			case '-':
+				hasDash = true
+			case ' ', '\t':
+			default:
+				isRule = false
+			}
+		}
+		if hasDash && isRule {
+			continue
+		}
+
+		if !isValidQgroupID(fields[0]) {
+			return 0, 0, false, fmt.Errorf("invalid btrfs qgroup row at line %d: %q", lineNum+1, line)
+		}
 		if len(fields) < 3 {
-			return 0, 0, true, fmt.Errorf("incomplete Btrfs qgroup accounting row for %s", qgroup)
+			return 0, 0, fields[0] == qgroup, fmt.Errorf("incomplete btrfs qgroup row at line %d: %q", lineNum+1, line)
 		}
-		rfer, rferErr := strconv.ParseUint(fields[1], 10, 64)
-		excl, exclErr := strconv.ParseUint(fields[2], 10, 64)
-		if rferErr != nil || exclErr != nil {
-			return 0, 0, true, fmt.Errorf("invalid Btrfs qgroup accounting row for %s", qgroup)
+		if fields[0] != qgroup {
+			continue
 		}
-		return rfer, excl, true, nil
+		if present {
+			return 0, 0, true, fmt.Errorf("duplicate btrfs qgroup row for %q at line %d", qgroup, lineNum+1)
+		}
+
+		rfer, err = strconv.ParseUint(fields[1], 10, 64)
+		if err != nil {
+			return 0, 0, true, fmt.Errorf("invalid btrfs qgroup referenced value for %q at line %d: %w", qgroup, lineNum+1, err)
+		}
+		excl, err = strconv.ParseUint(fields[2], 10, 64)
+		if err != nil {
+			return 0, 0, true, fmt.Errorf("invalid btrfs qgroup exclusive value for %q at line %d: %w", qgroup, lineNum+1, err)
+		}
+		present = true
 	}
-	return 0, 0, false, nil
+
+	return rfer, excl, present, nil
 }
 
 func btrfsQgroupRowPresent(output, qgroup string) bool {

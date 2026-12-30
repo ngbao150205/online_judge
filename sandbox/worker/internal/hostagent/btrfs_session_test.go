@@ -69,7 +69,7 @@ func (c *capturingBuildExecutor) RunBuild(_ context.Context, input build.Input) 
 	c.lastInput = input
 	exit := 0
 	return build.SandboxResult{
-		Evidence:          build.TerminationEvidence{ProcessExited: true, TerminationObserved: true, ExitCode: &exit},
+		Evidence:          build.TerminationEvidence{ProcessStarted: true, ProcessExited: true, TerminationObserved: true, ProcessGroupGone: true, ExitCode: &exit},
 		ContainerEvidence: build.ContainerEvidence{Created: true, Started: true, Removed: true},
 	}
 }
@@ -182,6 +182,10 @@ func TestBuildSessionStoreWithBtrfsScratchProvider(t *testing.T) {
 	}
 	if exec.lastInput.ProcessUID != 1001 || exec.lastInput.ProcessGID != 1002 {
 		t.Fatalf("build.Input ProcessUID:GID = %d:%d, want 1001:1002", exec.lastInput.ProcessUID, exec.lastInput.ProcessGID)
+	}
+	if !exec.lastInput.WorkspaceQuotaEnforced || exec.lastInput.WorkspaceQuotaLimitBytes != 1048576 ||
+		exec.lastInput.WorkspaceQuotaUsageBytes != 4096 || exec.lastInput.WorkspaceQgroupID != "0/257" {
+		t.Fatalf("build.Input quota evidence = enforced:%v limit:%d qgroup:%q", exec.lastInput.WorkspaceQuotaEnforced, exec.lastInput.WorkspaceQuotaLimitBytes, exec.lastInput.WorkspaceQgroupID)
 	}
 
 	// ReleaseWorkspace delegates to ScratchProvider.Release with the exact acquired ScratchWorkspace.

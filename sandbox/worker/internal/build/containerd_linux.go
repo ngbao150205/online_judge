@@ -3,25 +3,26 @@
 package build
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
 	"github.com/containerd/containerd"
 	"github.com/containerd/containerd/cio"
 	"github.com/containerd/containerd/containers"
+	containerdcontent "github.com/containerd/containerd/content"
 	"github.com/containerd/containerd/contrib/apparmor"
 	"github.com/containerd/containerd/contrib/seccomp"
 	"github.com/containerd/containerd/errdefs"
 	"github.com/containerd/containerd/namespaces"
 	"github.com/containerd/containerd/oci"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
 
@@ -104,30 +105,65 @@ func (c *nativeContainerdClient) resolveImage(ctx context.Context, imageRef stri
 	return nil, false, fmt.Errorf("image %s not found locally", imageRef)
 }
 
+func validateContainerdImagePlatform(ctx context.Context, img containerd.Image) error {
+	if img == nil {
+		return fmt.Errorf("containerd image is unavailable")
+	}
+	mediaType := img.Target().MediaType
+	if mediaType != ocispec.MediaTypeImageManifest && mediaType != "application/vnd.docker.distribution.manifest.v2+json" {
+		return fmt.Errorf("build image digest must identify a single-platform manifest, got media type %q", mediaType)
+	}
+	configDesc, err := img.Config(ctx)
+	if err != nil {
+		return fmt.Errorf("read image config descriptor: %w", err)
+	}
+	configBytes, err := containerdcontent.ReadBlob(ctx, img.ContentStore(), configDesc)
+	if err != nil {
+		return fmt.Errorf("read image config: %w", err)
+	}
+	var imageConfig ocispec.Image
+	if err := json.Unmarshal(configBytes, &imageConfig); err != nil {
+		return fmt.Errorf("decode image config: %w", err)
+	}
+	if imageConfig.OS != "linux" || imageConfig.Architecture != "amd64" {
+		return fmt.Errorf("build image platform mismatch: got %s/%s want linux/amd64", imageConfig.OS, imageConfig.Architecture)
+	}
+	return nil
+}
+
 func (c *nativeContainerdClient) EnsureImage(ctx context.Context, imageRef string) error {
 	ctx = c.nsCtx(ctx)
 	_, wantDigest, err := splitImageDigest(imageRef)
 	if err != nil {
 		return err
 	}
-	if _, found, err := c.resolveImage(ctx, imageRef); found {
-		return err
+	if img, found, err := c.resolveImage(ctx, imageRef); found {
+		if err != nil {
+			return err
+		}
+		return validateContainerdImagePlatform(ctx, img)
 	}
-	img, err := c.client.Pull(ctx, imageRef, containerd.WithPullUnpack)
+	img, err := c.client.Pull(ctx, imageRef, containerd.WithPlatform("linux/amd64"), containerd.WithPullUnpack)
 	if err != nil {
 		return fmt.Errorf("pull image %s: %w", imageRef, err)
 	}
 	if wantDigest != "" && !strings.EqualFold(img.Target().Digest.String(), wantDigest) {
 		return fmt.Errorf("pulled image %s digest mismatch: got %s want %s", imageRef, img.Target().Digest.String(), wantDigest)
 	}
-	return nil
+	return validateContainerdImagePlatform(ctx, img)
 }
 
 func (c *nativeContainerdClient) CreateContainer(ctx context.Context, spec OCISpec, snapshotter, runtimeClass string) error {
 	ctx = c.nsCtx(ctx)
+	if spec.Platform != "linux/amd64" {
+		return fmt.Errorf("unsupported build OCI platform %q", spec.Platform)
+	}
 	img, _, err := c.resolveImage(ctx, spec.ImageRef)
 	if err != nil {
 		return fmt.Errorf("resolve image %s: %w", spec.ImageRef, err)
+	}
+	if err := validateContainerdImagePlatform(ctx, img); err != nil {
+		return fmt.Errorf("validate image platform for %s: %w", spec.ImageRef, err)
 	}
 
 	mounts := make([]specs.Mount, 0, len(spec.Mounts))
@@ -287,16 +323,18 @@ func (c *nativeContainerdClient) CreateContainer(ctx context.Context, spec OCISp
 	return nil
 }
 
-func (c *nativeContainerdClient) RunTask(ctx context.Context, containerID string) (ContainerdTaskResult, error) {
+func (c *nativeContainerdClient) RunTask(ctx context.Context, containerID string, limits ContainerdTaskLimits) (ContainerdTaskResult, error) {
+	if limits.CPUTimeLimitMs == 0 || limits.OutputLimitBytes == 0 || limits.OutputLimitBytes > uint64(^uint64(0)>>1) {
+		return ContainerdTaskResult{}, fmt.Errorf("invalid containerd task resource limits")
+	}
 	ctx = c.nsCtx(ctx)
 	container, err := c.client.LoadContainer(ctx, containerID)
 	if err != nil {
 		return ContainerdTaskResult{}, fmt.Errorf("load container %s: %w", containerID, err)
 	}
 
-	stdout := &limitedBuffer{max: maxContainerdOutputBytes}
-	stderr := &limitedBuffer{max: maxContainerdOutputBytes}
-	task, err := container.NewTask(ctx, cio.NewCreator(cio.WithStreams(nil, stdout, stderr)))
+	capture := newBoundedOutput(limits.OutputLimitBytes)
+	task, err := container.NewTask(ctx, cio.NewCreator(cio.WithStreams(nil, capture.writer(false), capture.writer(true))))
 	if err != nil {
 		return ContainerdTaskResult{}, fmt.Errorf("create task %s: %w", containerID, err)
 	}
@@ -335,56 +373,86 @@ func (c *nativeContainerdClient) RunTask(ctx context.Context, containerID string
 	if err != nil {
 		return ContainerdTaskResult{}, fmt.Errorf("wait task %s: %w", containerID, err)
 	}
+	if cgroupDir == "" {
+		return ContainerdTaskResult{}, fmt.Errorf("containerd task %s has no readable cgroup v2 path", containerID)
+	}
+	if _, err := readCgroupV2CPUTimeMs(cgroupDir); err != nil {
+		return ContainerdTaskResult{}, fmt.Errorf("read initial cgroup CPU usage for %s: %w", containerID, err)
+	}
 
 	start := time.Now()
 	if err := task.Start(ctx); err != nil {
 		return ContainerdTaskResult{}, fmt.Errorf("start task %s: %w", containerID, err)
 	}
 
-	collectResult := func(code uint32, timedOut, cancelled bool) ContainerdTaskResult {
+	collectResult := func(code uint32, timedOut, cancelled, cpuExceeded, outputExceeded bool) ContainerdTaskResult {
 		// Read cgroup v2 counters before task.Delete removes the leaf cgroup directory.
 		oomKilled, cpuTimeMs := readCgroupV2Stats(cgroupDir)
 		dur := time.Since(start)
 		deleteTask()
 		waitIO()
-		outText, outTrunc := stdout.Snapshot()
-		errText, errTrunc := stderr.Snapshot()
+		output := capture.snapshot()
 		return ContainerdTaskResult{
-			ExitCode:        code,
-			OOMKilled:       oomKilled,
-			Duration:        dur,
-			CPUTimeMs:       cpuTimeMs,
-			Stdout:          outText,
-			Stderr:          errText,
-			StdoutTruncated: outTrunc,
-			StderrTruncated: errTrunc,
-			TimedOut:        timedOut,
-			Cancelled:       cancelled,
+			ExitCode: code, OOMKilled: oomKilled, Duration: dur, CPUTimeMs: cpuTimeMs,
+			Stdout: string(output.Stdout), Stderr: string(output.Stderr),
+			StdoutTruncated: output.StdoutTruncated, StderrTruncated: output.StderrTruncated,
+			OutputBytesDropped: output.BytesDropped, OutputLimitExceeded: outputExceeded || capture.overflowed(),
+			CPUTimeExceeded: cpuExceeded || cpuTimeMs >= limits.CPUTimeLimitMs,
+			TimedOut:        timedOut, Cancelled: cancelled,
 		}
 	}
 
-	select {
-	case status := <-exitCh:
-		code, _, waitErr := status.Result()
-		if waitErr != nil {
-			return ContainerdTaskResult{}, fmt.Errorf("read exit status %s: %w", containerID, waitErr)
-		}
-		return collectResult(code, false, false), nil
-	case <-ctx.Done():
-		timedOut := ctx.Err() == context.DeadlineExceeded
-		cancelled := ctx.Err() == context.Canceled
-		_ = task.Kill(c.nsCtx(context.Background()), syscall.SIGKILL)
+	terminate := func(timedOut, cancelled, cpuExceeded, outputExceeded bool) (ContainerdTaskResult, error) {
+		killErr := task.Kill(c.nsCtx(context.Background()), syscall.SIGKILL)
 		timer := time.NewTimer(5 * time.Second)
 		defer timer.Stop()
 		select {
 		case status := <-exitCh:
-			res := collectResult(0, timedOut, cancelled)
-			if _, _, waitErr := status.Result(); waitErr != nil {
-				return res, fmt.Errorf("wait task %s after SIGKILL: %w", containerID, waitErr)
+			code, _, waitErr := status.Result()
+			result := collectResult(code, timedOut, cancelled, cpuExceeded, outputExceeded)
+			if waitErr != nil {
+				return result, fmt.Errorf("wait task %s after SIGKILL: %w", containerID, waitErr)
 			}
-			return res, nil
+			if killErr != nil && !errdefs.IsNotFound(killErr) {
+				return result, fmt.Errorf("kill task %s: %w", containerID, killErr)
+			}
+			return result, nil
 		case <-timer.C:
-			return collectResult(0, timedOut, cancelled), fmt.Errorf("task %s did not exit within 5s after SIGKILL", containerID)
+			result := collectResult(0, timedOut, cancelled, cpuExceeded, outputExceeded)
+			if killErr != nil {
+				return result, fmt.Errorf("task %s did not exit after failed SIGKILL: %w", containerID, killErr)
+			}
+			return result, fmt.Errorf("task %s did not exit within 5s after SIGKILL", containerID)
+		}
+	}
+
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case status := <-exitCh:
+			code, _, waitErr := status.Result()
+			if waitErr != nil {
+				return ContainerdTaskResult{}, fmt.Errorf("read exit status %s: %w", containerID, waitErr)
+			}
+			result := collectResult(code, false, false, false, false)
+			return result, nil
+		case <-ctx.Done():
+			return terminate(ctx.Err() == context.DeadlineExceeded, ctx.Err() == context.Canceled, false, false)
+		case <-capture.over:
+			return terminate(false, false, false, true)
+		case <-ticker.C:
+			cpuTimeMs, cpuErr := readCgroupV2CPUTimeMs(cgroupDir)
+			if cpuErr != nil {
+				result, terminateErr := terminate(false, false, false, false)
+				if terminateErr != nil {
+					return result, fmt.Errorf("CPU accounting failed (%v) and task termination failed: %w", cpuErr, terminateErr)
+				}
+				return result, fmt.Errorf("read cgroup CPU usage for %s: %w", containerID, cpuErr)
+			}
+			if cpuTimeMs >= limits.CPUTimeLimitMs {
+				return terminate(false, false, true, false)
+			}
 		}
 	}
 }
@@ -468,38 +536,6 @@ func (c *nativeContainerdClient) EnsureContainerAbsent(ctx context.Context, cont
 	return nil
 }
 
-const maxContainerdOutputBytes = 1 << 20 // 1 MiB per stream
-
-type limitedBuffer struct {
-	mu        sync.Mutex
-	buf       bytes.Buffer
-	max       int
-	truncated bool
-}
-
-func (l *limitedBuffer) Write(p []byte) (int, error) {
-	origLen := len(p)
-	l.mu.Lock()
-	rem := l.max - l.buf.Len()
-	if rem <= 0 {
-		l.truncated = true
-	} else if len(p) > rem {
-		_, _ = l.buf.Write(p[:rem])
-		l.truncated = true
-	} else {
-		_, _ = l.buf.Write(p)
-	}
-	l.mu.Unlock()
-	// Always report full bytes consumed so the container pipe never stalls.
-	return origLen, nil
-}
-
-func (l *limitedBuffer) Snapshot() (string, bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buf.String(), l.truncated
-}
-
 func readProcessCgroupV2Path(pid uint32) string {
 	if pid == 0 {
 		return ""
@@ -539,17 +575,31 @@ func readCgroupV2Stats(cgroupDir string) (oomKilled bool, cpuTimeMs uint64) {
 			}
 		}
 	}
-	if raw, err := os.ReadFile(filepath.Join(cgroupDir, "cpu.stat")); err == nil {
-		for _, line := range strings.Split(string(raw), "\n") {
-			fields := strings.Fields(line)
-			if len(fields) == 2 && fields[0] == "usage_usec" {
-				if v, parseErr := strconv.ParseUint(fields[1], 10, 64); parseErr == nil {
-					cpuTimeMs = v / 1000
-				}
-			}
-		}
+	if usage, err := readCgroupV2CPUTimeMs(cgroupDir); err == nil {
+		cpuTimeMs = usage
 	}
 	return oomKilled, cpuTimeMs
+}
+
+func readCgroupV2CPUTimeMs(cgroupDir string) (uint64, error) {
+	if cgroupDir == "" {
+		return 0, fmt.Errorf("cgroup v2 directory is unavailable")
+	}
+	raw, err := os.ReadFile(filepath.Join(cgroupDir, "cpu.stat"))
+	if err != nil {
+		return 0, err
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[0] == "usage_usec" {
+			value, parseErr := strconv.ParseUint(fields[1], 10, 64)
+			if parseErr != nil {
+				return 0, parseErr
+			}
+			return value / 1000, nil
+		}
+	}
+	return 0, fmt.Errorf("cpu.stat usage_usec field is missing")
 }
 
 const (

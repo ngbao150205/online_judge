@@ -42,11 +42,17 @@ func (b *sessionBlockingExecutor) RunBuild(ctx context.Context, _ build.Input) b
 
 func TestBuildSessionLifecycleAndGuards(t *testing.T) {
 	wsRoot := t.TempDir()
+	exitZero := 0
+	stagedArt := &trackingStagedArtifact{metadata: build.StagedArtifactMetadata{Kind: "EXECUTABLE", SizeBytes: 4}}
 	exec := &sessionFakeExecutor{
 		result: build.SandboxResult{
+			StagedArtifact: stagedArt,
 			Evidence: build.TerminationEvidence{
+				ProcessStarted:      true,
 				ProcessExited:       true,
 				TerminationObserved: true,
+				ProcessGroupGone:    true,
+				ExitCode:            &exitZero,
 			},
 			ContainerEvidence: build.ContainerEvidence{
 				Created: true, Started: true, Removed: true,
@@ -133,6 +139,9 @@ func TestBuildSessionLifecycleAndGuards(t *testing.T) {
 	runRes, err := store.RunBuildHandler()(ctx, peer, RequestEnvelope{}, runBody)
 	if err != nil {
 		t.Fatalf("RunBuild: %v", err)
+	}
+	if !stagedArt.closed {
+		t.Fatal("RunBuildHandler must close StagedArtifact before returning")
 	}
 	runID := runRes.Data.(map[string]any)["runId"].(string)
 
@@ -291,5 +300,28 @@ func TestCancelRunByAttemptWaitsIdempotentlyAndFailsClosed(t *testing.T) {
 	missing, err := storeHung.CancelRunByAttempt(context.Background(), execID, attID, 99, cancelID)
 	if err != nil || missing.Found || missing.Status != "NOT_FOUND" {
 		t.Fatalf("missing CancelRunByAttempt = (%+v, %v), want NOT_FOUND", missing, err)
+	}
+}
+
+func TestClassifySandboxResultTreatsUnverifiedProcessGroupAsUnresolved(t *testing.T) {
+	res := build.SandboxResult{
+		InfrastructureErrorCode: "BUILD_PROCESS_TERMINATION_UNVERIFIED",
+		Evidence: build.TerminationEvidence{
+			ProcessStarted: true, ProcessExited: true, TerminationObserved: true,
+			ProcessGroupGone: false,
+		},
+		ContainerEvidence: build.ContainerEvidence{Started: true, Removed: false},
+	}
+	status, failureCode, _, _ := classifySandboxResult(nil, res)
+	if status != "UNRESOLVED" || failureCode != "BUILD_PROCESS_TERMINATION_UNVERIFIED" {
+		t.Fatalf("got status=%q failure=%q, want UNRESOLVED / BUILD_PROCESS_TERMINATION_UNVERIFIED", status, failureCode)
+	}
+}
+
+func TestClassifySandboxResultPreservesBuildConfigurationFailure(t *testing.T) {
+	res := build.SandboxResult{ConfigurationErrorCode: "BUILD_TOOLCHAIN_PROFILE_NOT_FOUND"}
+	status, failureCode, _, _ := classifySandboxResult(nil, res)
+	if status != "SYSTEM_ERROR" || failureCode != "BUILD_TOOLCHAIN_PROFILE_NOT_FOUND" {
+		t.Fatalf("got status=%q failure=%q", status, failureCode)
 	}
 }

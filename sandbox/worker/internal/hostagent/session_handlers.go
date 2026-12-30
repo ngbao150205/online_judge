@@ -662,9 +662,24 @@ func classifySandboxResult(ctxErr error, res build.SandboxResult) (status, failu
 	sum := sha256.Sum256(raw)
 	digest = hex.EncodeToString(sum[:])
 
-	terminationUncertain := res.ContainerEvidence.Started && !res.Evidence.TerminationObserved && !res.ContainerEvidence.Removed
+	cleanupFailed := res.Evidence.CleanupFailureCode != "" ||
+		res.ContainerEvidence.CleanupFailureCode != "" ||
+		res.Evidence.WaitFailureCode != ""
+	hasLaunchedEntity := res.ContainerEvidence.Created ||
+		res.ContainerEvidence.Started ||
+		res.Evidence.ProcessStarted
+	terminationUncertain := hasLaunchedEntity && (cleanupFailed ||
+		(!res.ContainerEvidence.Removed && (!res.Evidence.TerminationObserved || !res.Evidence.ProcessGroupGone)))
 	disposition = "NOT_REQUIRED"
 	switch {
+	case res.ConfigurationErrorCode != "":
+		if terminationUncertain {
+			status = "UNRESOLVED"
+			failureCode = res.ConfigurationErrorCode
+		} else {
+			status = "SYSTEM_ERROR"
+			failureCode = res.ConfigurationErrorCode
+		}
 	case res.InfrastructureErrorCode != "":
 		if terminationUncertain {
 			status = "UNRESOLVED"
@@ -692,10 +707,19 @@ func classifySandboxResult(ctxErr error, res build.SandboxResult) (status, failu
 				failureCode = "BUILD_TIMEOUT"
 			}
 		}
-	case res.CompilerRejected || (res.Evidence.ExitCode != nil && *res.Evidence.ExitCode != 0):
+	case terminationUncertain:
+		status = "UNRESOLVED"
+		failureCode = "BUILD_RUN_UNRESOLVED"
+	case res.CompilerRejected:
 		status = "COMPILE_ERROR"
 		failureCode = "COMPILE_ERROR"
-	case res.Evidence.ProcessExited && res.Evidence.TerminationObserved:
+	case res.Evidence.ExitCode != nil && *res.Evidence.ExitCode != 0:
+		status = "SYSTEM_ERROR"
+		failureCode = "BUILD_PROCESS_EXIT_NONZERO"
+	case res.Evidence.ProcessStarted && res.Evidence.ProcessExited &&
+		res.Evidence.TerminationObserved && res.Evidence.ProcessGroupGone &&
+		res.ContainerEvidence.Removed &&
+		res.Evidence.ExitCode != nil && *res.Evidence.ExitCode == 0:
 		status = "SUCCEEDED"
 		disposition = "STAGED"
 	default:
@@ -1051,6 +1075,12 @@ func (s *BuildSessionStore) RunBuildHandler() OperationHandler {
 		}
 		if s.scratchProvider != nil {
 			input.WorkspacePath = daemonPath
+			if ws.scratch != nil {
+				input.WorkspaceQuotaEnforced = ws.scratch.QuotaEnforced
+				input.WorkspaceQuotaLimitBytes = ws.scratch.EffectiveLimitBytes
+				input.WorkspaceQuotaUsageBytes = ws.scratch.ObservedUsageBytes
+				input.WorkspaceQgroupID = ws.scratch.QgroupIdentity
+			}
 		} else if input.WorkspacePath == "" && daemonPath != "" {
 			input.WorkspacePath = daemonPath
 		}
@@ -1161,6 +1191,11 @@ func (s *BuildSessionStore) RunBuildHandler() OperationHandler {
 		}
 
 		res := s.runner.RunBuild(runCtx, input)
+		if res.StagedArtifact != nil {
+			defer func() {
+				_ = res.StagedArtifact.Close()
+			}()
+		}
 		status, failureCode, disposition, digest := classifySandboxResult(runCtx.Err(), res)
 
 		payload := &runResultPayload{

@@ -81,7 +81,8 @@ func TestSessionStoreJournalLifecycleAndPreLaunchRetry(t *testing.T) {
 		Runner: fakeJournalRunner{fn: func(_ context.Context, _ build.Input) build.SandboxResult {
 			exit := 0
 			return build.SandboxResult{
-				Evidence: build.TerminationEvidence{ProcessExited: true, TerminationObserved: true, ExitCode: &exit},
+				Evidence:          build.TerminationEvidence{ProcessStarted: true, ProcessExited: true, TerminationObserved: true, ProcessGroupGone: true, ExitCode: &exit},
+				ContainerEvidence: build.ContainerEvidence{Created: true, Started: true, Removed: true},
 			}
 		}},
 		ResolveWithWorkspace: func(_ context.Context, _ AuthenticatedPeer, _ RequestEnvelope, req RunBuildRequest, _ string) (build.Input, error) {
@@ -305,7 +306,7 @@ func (basicFakeContainerdClient) EnsureImage(context.Context, string) error { re
 func (basicFakeContainerdClient) CreateContainer(context.Context, build.OCISpec, string, string) error {
 	return nil
 }
-func (basicFakeContainerdClient) RunTask(context.Context, string) (build.ContainerdTaskResult, error) {
+func (basicFakeContainerdClient) RunTask(context.Context, string, build.ContainerdTaskLimits) (build.ContainerdTaskResult, error) {
 	return build.ContainerdTaskResult{}, nil
 }
 func (basicFakeContainerdClient) KillTask(context.Context, string) error        { return nil }
@@ -327,7 +328,6 @@ func TestBuildRunnerEnsureContainerAbsentFailClosed(t *testing.T) {
 	basicRunner, err := NewBuildRunner(ctx, BuildRunnerConfig{
 		SocketPath:    "/run/containerd/containerd.sock",
 		Namespace:     "kltn-build",
-		ImageRef:      "ghcr.io/example/build@sha256:" + strings.Repeat("a", 64),
 		WorkspaceRoot: wsRoot,
 		Client:        basicFakeContainerdClient{},
 	})
@@ -342,7 +342,6 @@ func TestBuildRunnerEnsureContainerAbsentFailClosed(t *testing.T) {
 	ensurerRunner, err := NewBuildRunner(ctx, BuildRunnerConfig{
 		SocketPath:    "/run/containerd/containerd.sock",
 		Namespace:     "kltn-build",
-		ImageRef:      "ghcr.io/example/build@sha256:" + strings.Repeat("a", 64),
 		WorkspaceRoot: wsRoot,
 		Client:        fake,
 	})

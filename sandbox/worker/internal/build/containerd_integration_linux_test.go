@@ -18,26 +18,30 @@ import (
 
 func TestContainerdIntegrationB1(t *testing.T) {
 	if os.Getenv("JUDGE_CONTAINERD_INTEGRATION") != "true" {
-		t.Skip("set JUDGE_CONTAINERD_INTEGRATION=true on Linux with containerd + gcc:14-bookworm")
+		t.Skip("set JUDGE_CONTAINERD_INTEGRATION=true on Linux with containerd + a digest-pinned GCC image")
 	}
 
 	const (
 		sockPath = "/run/containerd/containerd.sock"
 		ns       = "kltn-build"
-		imageRef = "docker.io/library/gcc:14-bookworm"
 	)
+	imageRef := strings.TrimSpace(os.Getenv("JUDGE_CONTAINERD_IMAGE_REF"))
+	if imageRef == "" {
+		t.Skip("set JUDGE_CONTAINERD_IMAGE_REF to a locally available OCI image pinned by @sha256 digest")
+	}
+	imageDigest, err := PinnedImageDigest(imageRef)
+	if err != nil {
+		t.Fatalf("JUDGE_CONTAINERD_IMAGE_REF must be digest-pinned: %v", err)
+	}
 
 	client, err := NewNativeContainerdClient(context.Background(), sockPath, ns)
 	if err != nil {
 		t.Fatalf("NewNativeContainerdClient: %v", err)
 	}
 	rt, err := NewContainerdSandboxRuntime(ContainerdConfig{
-		SocketPath:     sockPath,
-		Namespace:      ns,
-		Client:         client,
-		ImageRef:       imageRef,
-		MemoryLimitMiB: 256,
-		PidsLimit:      64,
+		SocketPath: sockPath,
+		Namespace:  ns,
+		Client:     client,
 	})
 	if err != nil {
 		t.Fatalf("NewContainerdSandboxRuntime: %v", err)
@@ -55,7 +59,7 @@ func TestContainerdIntegrationB1(t *testing.T) {
 		}
 		prep := RuntimePrepareSpec{
 			Attempt:         attempt,
-			TargetProfile:   "linux-arm64-cpp-gcc14",
+			TargetProfile:   "linux-amd64-cpp-gcc14",
 			ReadOnlyRootFS:  true,
 			DisableNetwork:  true,
 			MemoryLimitMiB:  memMiB,
@@ -73,12 +77,22 @@ func TestContainerdIntegrationB1(t *testing.T) {
 			ProcessUID:     1000,
 			ProcessGID:     1000,
 		}
-		in.Plan.Executable = exe
-		in.Plan.Arguments = args
-		in.Plan.WorkingDirectory = "/workspace"
-		in.Plan.ImageReference = imageRef
-		in.Plan.Artifact.Kind = "executable"
-		in.Plan.Artifact.Paths = artifacts
+		resources := ResourcePolicy{
+			WallTimeLimitMs: 30000, MemoryLimitMiB: memMiB, MemorySwapLimitMiB: memMiB,
+			CPUQuotaMilli: 1000, CPUTimeLimitMs: 30000, DiskLimitMiB: 1024,
+			PIDsLimit: uint64(pids), OutputLimitBytes: 1 << 20, ArtifactLimitBytes: 64 << 20,
+		}
+		in.Plan = BuildPlan{
+			Key:            ToolchainKey{Language: "cpp", Profile: in.Profile, Platform: "linux/amd64", ToolchainVersion: "14"},
+			ImageReference: imageRef, ImageDigest: imageDigest, RuntimeDigest: imageDigest,
+			ToolchainIdentity: "GCC 14", ProfileRevision: "v1", SandboxPolicyRevision: "integration-v1",
+			ABIProfile: "gcc-14-linux-amd64", Architecture: "amd64", Executable: exe,
+			Arguments:        append([]string(nil), args...),
+			Environment:      []string{"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"},
+			WorkingDirectory: "/workspace", SourceFilename: "main.cpp",
+			Artifact:                 ArtifactOutputSpec{Kind: "EXECUTABLE", Paths: append([]string(nil), artifacts...)},
+			SourceRejectionExitCodes: []int{1}, Resources: resources,
+		}
 		t.Cleanup(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
@@ -102,13 +116,7 @@ func TestContainerdIntegrationB1(t *testing.T) {
 	t.Run("d1_s1_host_cpu_quota", func(t *testing.T) {
 		ws := mkWS(t)
 
-		script := `
-set -eu
-rc=0
-timeout -k 1s 7s bash -c 'while :; do :; done' || rc=$?
-test "$rc" -eq 124
-echo CPU_WORKLOAD_COMPLETED
-`
+		script := `set -eu; rc=0; timeout -k 1s 7s bash -c 'while :; do :; done' || rc=$?; test "$rc" -eq 124; echo CPU_WORKLOAD_COMPLETED`
 
 		prep, in := makeSpec(
 			t, "d1-cpu-host", ws, 128, 32,
@@ -117,6 +125,7 @@ echo CPU_WORKLOAD_COMPLETED
 
 		prep.CPUQuotaMicros = 25000
 		prep.CPUPeriodMicros = 100000
+		in.Plan.Resources.CPUQuotaMilli = 250
 
 		ctx, cancel := context.WithTimeout(
 			context.Background(), 15*time.Second,
@@ -151,31 +160,7 @@ echo CPU_WORKLOAD_COMPLETED
 	t.Run("d1_s5_seccomp_apparmor", func(t *testing.T) {
 		ws := mkWS(t)
 
-		script := `
-set -eu
-
-awk '/^Seccomp:/ {print "SECCOMP_MODE=" $2}' /proc/self/status
-awk '/^Seccomp_filters:/ {print "SECCOMP_FILTERS=" $2}' /proc/self/status
-
-printf 'APPARMOR='
-cat /proc/self/attr/apparmor/current 2>/dev/null ||
-    cat /proc/self/attr/current
-
-awk '/^Max core file size/ {print "RLIMIT_CORE=" $5 ":" $6}' /proc/self/limits
-awk '/^Max file size/ {print "RLIMIT_FSIZE=" $4 ":" $5}' /proc/self/limits
-awk '/^Max open files/ {print "RLIMIT_NOFILE=" $4 ":" $5}' /proc/self/limits
-awk '/^Max processes/ {print "RLIMIT_NPROC=" $3 ":" $4}' /proc/self/limits
-
-if command -v unshare >/dev/null 2>&1; then
-  if unshare -U true 2>/tmp/u.err; then
-    echo "USERNS_UNSHARE=ALLOWED"
-  else
-    echo "USERNS_UNSHARE=BLOCKED ($(head -n1 /tmp/u.err | tr -d '\n'))"
-  fi
-else
-  echo "USERNS_UNSHARE=NO_TOOL"
-fi
-`
+		script := `set -eu; awk '/^Seccomp:/ {print "SECCOMP_MODE=" $2}' /proc/self/status; awk '/^Seccomp_filters:/ {print "SECCOMP_FILTERS=" $2}' /proc/self/status; printf 'APPARMOR='; cat /proc/self/attr/apparmor/current 2>/dev/null || cat /proc/self/attr/current; awk '/^Max core file size/ {print "RLIMIT_CORE=" $5 ":" $6}' /proc/self/limits; awk '/^Max file size/ {print "RLIMIT_FSIZE=" $4 ":" $5}' /proc/self/limits; awk '/^Max open files/ {print "RLIMIT_NOFILE=" $4 ":" $5}' /proc/self/limits; awk '/^Max processes/ {print "RLIMIT_NPROC=" $3 ":" $4}' /proc/self/limits; if command -v unshare >/dev/null 2>&1; then if unshare -U true 2>/tmp/u.err; then echo "USERNS_UNSHARE=ALLOWED"; else echo "USERNS_UNSHARE=BLOCKED ($(head -n1 /tmp/u.err | tr -d '\n'))"; fi; else echo "USERNS_UNSHARE=NO_TOOL"; fi`
 
 		prep, in := makeSpec(
 			t, "d1-security", ws, 128, 32,
@@ -234,14 +219,7 @@ fi
 		wsA := mkWS(t)
 		wsB := mkWS(t)
 
-		scriptA := `
-set -eu
-printf 'private-A' > /workspace/d1-marker.txt
-printf 'private-A' > /tmp/d1-marker.txt
-test "$(cat /workspace/d1-marker.txt)" = private-A
-test "$(cat /tmp/d1-marker.txt)" = private-A
-echo SANDBOX_A_MARKERS_CREATED
-`
+		scriptA := `set -eu; printf 'private-A' > /workspace/d1-marker.txt; printf 'private-A' > /tmp/d1-marker.txt; test "$(cat /workspace/d1-marker.txt)" = private-A; test "$(cat /tmp/d1-marker.txt)" = private-A; echo SANDBOX_A_MARKERS_CREATED`
 
 		prepA, inA := makeSpec(
 			t, "d1-iso-a", wsA, 128, 32,
@@ -269,12 +247,7 @@ echo SANDBOX_A_MARKERS_CREATED
 			t.Fatalf("first workspace marker not verified: %v", err)
 		}
 
-		scriptB := `
-set -eu
-test ! -e /workspace/d1-marker.txt
-test ! -e /tmp/d1-marker.txt
-echo SANDBOX_B_CLEAN
-`
+		scriptB := `set -eu; test ! -e /workspace/d1-marker.txt; test ! -e /tmp/d1-marker.txt; echo SANDBOX_B_CLEAN`
 
 		prepB, inB := makeSpec(
 			t, "d1-iso-b", wsB, 128, 32,
@@ -355,8 +328,8 @@ echo SANDBOX_B_CLEAN
 		start := time.Now()
 		res := rt.RunBuildWithClient(ctx, client, prep, in, imageRef, ws)
 		elapsed := time.Since(start)
-		if res.BuildTimeoutCode != "BUILD_TIMEOUT" || !res.ContainerEvidence.Removed {
-			t.Fatalf("expected BUILD_TIMEOUT and removed=true, got code=%q removed=%v infra=%q", res.BuildTimeoutCode, res.ContainerEvidence.Removed, res.InfrastructureErrorCode)
+		if res.BuildTimeoutCode != "BUILD_WALL_TIMEOUT" || !res.ContainerEvidence.Removed {
+			t.Fatalf("expected BUILD_WALL_TIMEOUT and removed=true, got code=%q removed=%v infra=%q", res.BuildTimeoutCode, res.ContainerEvidence.Removed, res.InfrastructureErrorCode)
 		}
 		if elapsed > 10*time.Second {
 			t.Fatalf("timeout took too long: %s", elapsed)
@@ -394,6 +367,21 @@ echo SANDBOX_B_CLEAN
 		t.Logf("PASS isolation stdout=%q", out)
 	})
 
+	t.Run("cpu_time_limit_enforced", func(t *testing.T) {
+		ws := mkWS(t)
+		prep, in := makeSpec(t, "cpu-time", ws, 128, 32, "bash", []string{"-c", "while :; do :; done"}, nil)
+		in.Plan.Resources.CPUTimeLimitMs = 500
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		res := rt.RunBuildWithClient(ctx, client, prep, in, imageRef, ws)
+		if res.BuildTimeoutCode != "BUILD_CPU_TIME_LIMIT_EXCEEDED" ||
+			res.Evidence.Reason != TerminationBuildTimeout || !res.ContainerEvidence.Removed {
+			t.Fatalf("CPU time limit not enforced: timeout=%q reason=%q removed=%v cpuMs=%d",
+				res.BuildTimeoutCode, res.Evidence.Reason, res.ContainerEvidence.Removed, res.ContainerEvidence.CPUTimeMs)
+		}
+		t.Logf("PASS cpu_time_limit cpuMs=%d", res.ContainerEvidence.CPUTimeMs)
+	})
+
 	t.Run("output_cap_1mib_both_streams", func(t *testing.T) {
 		ws := mkWS(t)
 		script := "head -c 2097152 /dev/zero | tr '\\000' 'A'; head -c 2097152 /dev/zero | tr '\\000' 'B' >&2"
@@ -401,13 +389,13 @@ echo SANDBOX_B_CLEAN
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		res := rt.RunBuildWithClient(ctx, client, prep, in, imageRef, ws)
-		if res.InfrastructureErrorCode != "" || res.CompilerRejected {
-			t.Fatalf("outcap failed: infra=%q rejected=%v", res.InfrastructureErrorCode, res.CompilerRejected)
+		if res.InfrastructureErrorCode != "BUILD_OUTPUT_LIMIT_EXCEEDED" || res.CompilerRejected {
+			t.Fatalf("outcap was not classified as a hard output limit: infra=%q rejected=%v", res.InfrastructureErrorCode, res.CompilerRejected)
 		}
-		if len(res.Output.Stdout) != 1<<20 || len(res.Output.Stderr) != 1<<20 || !res.Evidence.StdoutTruncated || !res.Evidence.StderrTruncated {
-			t.Fatalf("unexpected output cap result: stdout=%d(%v) stderr=%d(%v)", len(res.Output.Stdout), res.Evidence.StdoutTruncated, len(res.Output.Stderr), res.Evidence.StderrTruncated)
+		if len(res.Output.Stdout)+len(res.Output.Stderr) != 1<<20 || (!res.Evidence.StdoutTruncated && !res.Evidence.StderrTruncated) {
+			t.Fatalf("unexpected combined output cap result: stdout=%d(%v) stderr=%d(%v)", len(res.Output.Stdout), res.Evidence.StdoutTruncated, len(res.Output.Stderr), res.Evidence.StderrTruncated)
 		}
-		t.Logf("PASS outcap stdout=%d stderr=%d truncated=true/true", len(res.Output.Stdout), len(res.Output.Stderr))
+		t.Logf("PASS outcap stdout=%d stderr=%d combined_limit=1MiB", len(res.Output.Stdout), len(res.Output.Stderr))
 	})
 
 	t.Run("pids_limit_enforced", func(t *testing.T) {

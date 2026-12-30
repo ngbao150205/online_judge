@@ -42,6 +42,7 @@ type OCIUser struct {
 type OCISpec struct {
 	ContainerID     string
 	ImageRef        string
+	Platform        string
 	User            *OCIUser
 	Args            []string
 	Env             []string
@@ -55,17 +56,25 @@ type OCISpec struct {
 }
 
 // ContainerdTaskResult reports the outcome of a finished containerd task.
+type ContainerdTaskLimits struct {
+	CPUTimeLimitMs   uint64
+	OutputLimitBytes uint64
+}
+
 type ContainerdTaskResult struct {
-	ExitCode  uint32
-	OOMKilled bool
-	Duration  time.Duration
-	CPUTimeMs uint64
-	Stdout          string
-	Stderr          string
-	StdoutTruncated bool
-	StderrTruncated bool
-	TimedOut        bool
-	Cancelled       bool
+	ExitCode            uint32
+	OOMKilled           bool
+	Duration            time.Duration
+	CPUTimeMs           uint64
+	Stdout              string
+	Stderr              string
+	StdoutTruncated     bool
+	StderrTruncated     bool
+	OutputBytesDropped  uint64
+	OutputLimitExceeded bool
+	CPUTimeExceeded     bool
+	TimedOut            bool
+	Cancelled           bool
 }
 
 // ContainerdClient abstracts the real containerd gRPC client so lifecycle
@@ -73,7 +82,7 @@ type ContainerdTaskResult struct {
 type ContainerdClient interface {
 	EnsureImage(ctx context.Context, imageRef string) error
 	CreateContainer(ctx context.Context, spec OCISpec, snapshotter, runtimeClass string) error
-	RunTask(ctx context.Context, containerID string) (ContainerdTaskResult, error)
+	RunTask(ctx context.Context, containerID string, limits ContainerdTaskLimits) (ContainerdTaskResult, error)
 	KillTask(ctx context.Context, containerID string) error
 	DeleteContainer(ctx context.Context, containerID string) error
 }
@@ -99,57 +108,103 @@ func (r *ContainerdSandboxRuntime) EnsureContainerAbsent(ctx context.Context, co
 
 // BuildOCISpec constructs a hardened, cgroup-v2 OCI spec for a build attempt.
 func BuildOCISpec(prep RuntimePrepareSpec, input Input, imageRef, workspaceDir string) (OCISpec, error) {
-	if prep.Attempt.BuildAttemptID == "" || prep.Attempt.ExecutionID == "" || prep.Attempt.Generation == 0 {
+	identity := AttemptIdentity{ExecutionID: input.ExecutionID, BuildJobID: input.BuildJobID,
+		BuildAttemptID: input.BuildAttemptID, Generation: input.Generation}
+	if prep.Attempt != identity || identity.BuildAttemptID == "" || identity.ExecutionID == "" || identity.Generation == 0 {
 		return OCISpec{}, errors.New("invalid attempt identity for OCI spec")
 	}
 	imageRef = strings.TrimSpace(imageRef)
-	if imageRef == "" {
-		return OCISpec{}, errors.New("image reference is required for OCI spec")
+	if imageRef == "" || imageRef != input.Plan.ImageReference {
+		return OCISpec{}, errors.New("OCI image reference does not match trusted BuildPlan")
 	}
-	if !prep.ReadOnlyRootFS {
-		return OCISpec{}, errors.New("OCI build spec requires read-only rootfs")
+	digest, err := PinnedImageDigest(imageRef)
+	if err != nil || digest != input.Plan.ImageDigest {
+		return OCISpec{}, errors.New("OCI image reference is not pinned to the BuildPlan digest")
 	}
-	if !prep.DisableNetwork {
-		return OCISpec{}, errors.New("OCI build spec requires disabled network")
+	if _, err := parseDigest(input.Plan.RuntimeDigest); err != nil {
+		return OCISpec{}, errors.New("OCI runtime digest is invalid")
 	}
-	if prep.MemoryLimitMiB == 0 {
-		return OCISpec{}, errors.New("OCI build spec requires positive memory limit")
+	if input.Plan.Key.Platform != "linux/amd64" || input.Plan.Architecture != "amd64" || input.Plan.Key.Profile != input.Profile {
+		return OCISpec{}, errors.New("OCI BuildPlan is not bound to the linux/amd64 target profile")
+	}
+	if input.Artifact.Platform != "" && input.Artifact.Platform != input.Plan.Key.Platform {
+		return OCISpec{}, errors.New("OCI BuildPlan platform differs from immutable input")
+	}
+	if input.Artifact.ToolchainHash != "" && input.Artifact.ToolchainHash != input.Plan.ImageDigest {
+		return OCISpec{}, errors.New("OCI BuildPlan toolchain digest differs from immutable input")
+	}
+	if input.Artifact.RuntimeHash != "" && input.Artifact.RuntimeHash != input.Plan.RuntimeDigest {
+		return OCISpec{}, errors.New("OCI BuildPlan runtime digest differs from immutable input")
+	}
+	if prep.TargetProfile != input.Profile || !prep.ReadOnlyRootFS || !prep.DisableNetwork {
+		return OCISpec{}, errors.New("OCI build spec requires read-only rootfs and disabled network")
+	}
+	if prep.MemoryLimitMiB == 0 || prep.PidsLimit <= 0 || prep.CPUQuotaMicros <= 0 || prep.CPUPeriodMicros <= 0 {
+		return OCISpec{}, errors.New("OCI build spec requires positive memory, PID and CPU limits")
+	}
+	if !validResourcePolicy(input.Plan.Resources) || input.Plan.Resources.MemorySwapLimitMiB != input.Plan.Resources.MemoryLimitMiB ||
+		input.Plan.WorkingDirectory != "/workspace" || !safeOCIExecutable(input.Plan.Executable) || len(input.Plan.Environment) == 0 {
+		return OCISpec{}, errors.New("OCI build spec requires a complete trusted BuildPlan")
+	}
+	if input.Plan.Resources.PIDsLimit > uint64(^uint64(0)>>1) || input.Plan.Resources.CPUQuotaMilli > uint64(^uint64(0)>>1)/100 {
+		return OCISpec{}, errors.New("OCI build resource limit overflows host integer")
+	}
+	const expectedCPUPeriod int64 = 100000
+	expectedCPUQuota := int64(input.Plan.Resources.CPUQuotaMilli * 100)
+	if prep.MemoryLimitMiB != input.Plan.Resources.MemoryLimitMiB ||
+		prep.PidsLimit != int64(input.Plan.Resources.PIDsLimit) ||
+		prep.CPUPeriodMicros != expectedCPUPeriod || prep.CPUQuotaMicros != expectedCPUQuota {
+		return OCISpec{}, errors.New("OCI runtime limits differ from trusted BuildPlan")
+	}
+	for _, arg := range input.Plan.Arguments {
+		if strings.ContainsAny(arg, "\x00\r\n") {
+			return OCISpec{}, errors.New("OCI BuildPlan argument contains forbidden characters")
+		}
+	}
+	seenEnvironment := make(map[string]struct{}, len(input.Plan.Environment))
+	for _, env := range input.Plan.Environment {
+		name, value, ok := strings.Cut(env, "=")
+		if !ok || !allowedEnvironment[name] || value == "" || strings.ContainsAny(value, "\x00\r\n") {
+			return OCISpec{}, errors.New("OCI BuildPlan environment is invalid")
+		}
+		if _, exists := seenEnvironment[name]; exists {
+			return OCISpec{}, errors.New("OCI BuildPlan environment contains duplicate names")
+		}
+		seenEnvironment[name] = struct{}{}
+	}
+	if len(input.Plan.Artifact.Paths) > 1 {
+		return OCISpec{}, errors.New("OCI BuildPlan has unsupported multiple artifact outputs")
+	}
+	for _, output := range input.Plan.Artifact.Paths {
+		if !safeRelativePath(output) {
+			return OCISpec{}, errors.New("OCI BuildPlan artifact path is invalid")
+		}
+	}
+	if len(input.Plan.Artifact.Paths) > 0 && input.Plan.Artifact.Kind == "" {
+		return OCISpec{}, errors.New("OCI BuildPlan artifact kind is missing")
 	}
 
-	memBytes := int64(prep.MemoryLimitMiB) * 1024 * 1024
-	pids := prep.PidsLimit
-	if pids <= 0 {
-		pids = 64
+	workspaceDir = strings.TrimSpace(workspaceDir)
+	if !filepath.IsAbs(workspaceDir) || filepath.Clean(workspaceDir) != workspaceDir {
+		return OCISpec{}, errors.New("OCI workspace path must be absolute and clean")
 	}
-	cpuPeriod := prep.CPUPeriodMicros
-	if cpuPeriod <= 0 {
-		cpuPeriod = 100000
+	workspaceInfo, err := os.Lstat(workspaceDir)
+	if err != nil {
+		return OCISpec{}, fmt.Errorf("OCI workspace path is unavailable: %w", err)
 	}
-	cpuQuota := prep.CPUQuotaMicros
-	if cpuQuota <= 0 {
-		cpuQuota = 100000
+	if workspaceInfo.Mode()&os.ModeSymlink != 0 || !workspaceInfo.IsDir() {
+		return OCISpec{}, errors.New("OCI workspace root must be a real directory, not a symlink")
 	}
+	memBytes := int64(input.Plan.Resources.MemoryLimitMiB) * 1024 * 1024
+	pids := int64(input.Plan.Resources.PIDsLimit)
+	cpuPeriod := expectedCPUPeriod
+	cpuQuota := expectedCPUQuota
+	containerID := fmt.Sprintf("build-%s-g%d", identity.BuildAttemptID, identity.Generation)
 
-	containerID := fmt.Sprintf("build-%s-g%d", prep.Attempt.BuildAttemptID, prep.Attempt.Generation)
-	if workspaceDir == "" {
-		workspaceDir = filepath.Join("/var/lib/kltn-build/workspaces", prep.Attempt.BuildAttemptID)
-	}
-
-	args := []string{"/bin/sh", "-c", "true"}
-	if input.Plan.Executable != "" {
-		args = make([]string, 0, 1+len(input.Plan.Arguments))
-		args = append(args, input.Plan.Executable)
-		args = append(args, input.Plan.Arguments...)
-	}
-	env := []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
-	if len(input.Plan.Environment) > 0 {
-		env = append([]string(nil), input.Plan.Environment...)
-	}
-	workDir := "/workspace"
-	if strings.TrimSpace(input.Plan.WorkingDirectory) != "" {
-		workDir = strings.TrimSpace(input.Plan.WorkingDirectory)
-	}
-
+	args := make([]string, 0, 1+len(input.Plan.Arguments))
+	args = append(args, input.Plan.Executable)
+	args = append(args, input.Plan.Arguments...)
+	env := append([]string(nil), input.Plan.Environment...)
 	if (input.ProcessUID == 0) != (input.ProcessGID == 0) {
 		return OCISpec{}, errors.New("OCI build spec requires both non-zero ProcessUID and ProcessGID")
 	}
@@ -159,38 +214,27 @@ func BuildOCISpec(prep RuntimePrepareSpec, input Input, imageRef, workspaceDir s
 	}
 
 	return OCISpec{
-		ContainerID:     containerID,
-		ImageRef:        imageRef,
-		User:            user,
-		Args:            args,
-		Env:             env,
-		WorkingDir:      workDir,
-		ReadOnlyRootFS:  true,
-		DisableNetwork:  true,
+		ContainerID: containerID, ImageRef: imageRef, Platform: "linux/amd64", User: user, Args: args, Env: env,
+		WorkingDir: input.Plan.WorkingDirectory, ReadOnlyRootFS: true, DisableNetwork: true,
 		NoNewPrivileges: true,
 		Namespaces:      []string{"pid", "ipc", "uts", "mount", "network", "cgroup"},
 		Mounts: []OCIMount{
-			{
-				Destination: "/workspace",
-				Source:      workspaceDir,
-				Type:        "bind",
-				Options:     []string{"rbind", "rw", "nosuid", "nodev"},
-			},
-			{
-				Destination: "/tmp",
-				Source:      "tmpfs",
-				Type:        "tmpfs",
-				Options:     []string{"rw", "nosuid", "nodev", "noexec", "size=64m"},
-			},
+			{Destination: "/workspace", Source: workspaceDir, Type: "bind", Options: []string{"rbind", "rw", "nosuid", "nodev"}},
+			{Destination: "/tmp", Source: "tmpfs", Type: "tmpfs", Options: []string{"rw", "nosuid", "nodev", "noexec", "size=64m"}},
 		},
-		Resources: OCILinuxResources{
-			MemoryLimitBytes: memBytes,
-			MemorySwapBytes:  memBytes, // disable swap
-			PidsLimit:        pids,
-			CPUQuotaMicros:   cpuQuota,
-			CPUPeriodMicros:  cpuPeriod,
-		},
+		Resources: OCILinuxResources{MemoryLimitBytes: memBytes, MemorySwapBytes: memBytes,
+			PidsLimit: pids, CPUQuotaMicros: cpuQuota, CPUPeriodMicros: cpuPeriod},
 	}, nil
+}
+
+func safeOCIExecutable(value string) bool {
+	if safeExecutable.MatchString(value) {
+		return true
+	}
+	if strings.HasPrefix(value, "/workspace/") {
+		return safeRelativePath(strings.TrimPrefix(value, "/workspace/"))
+	}
+	return false
 }
 
 // RunBuildWithClient executes a build attempt through the injected ContainerdClient.
@@ -210,13 +254,25 @@ func (r *ContainerdSandboxRuntime) RunBuildWithClient(
 	res = SandboxResult{
 		Evidence: TerminationEvidence{Attempt: identity},
 		ContainerEvidence: ContainerEvidence{
-			Attempt:         identity,
-			RuntimeIdentity: string(RuntimeKindContainerd),
+			Attempt: identity, RuntimeIdentity: string(RuntimeKindContainerd),
+			ScratchQuotaEnforced: input.WorkspaceQuotaEnforced,
+			ScratchLimitBytes:    input.WorkspaceQuotaLimitBytes,
+			ScratchUsageBytes:    input.WorkspaceQuotaUsageBytes,
+			ScratchWorkspaceID:   input.WorkspaceID,
+			ScratchQgroupID:      input.WorkspaceQgroupID,
 		},
 	}
 
+	if r == nil {
+		res.ConfigurationErrorCode = "CONTAINERD_RUNTIME_UNAVAILABLE"
+		return res
+	}
 	if client == nil {
 		res.InfrastructureErrorCode = "CONTAINERD_CLIENT_UNAVAILABLE"
+		return res
+	}
+	if code := r.scratchQuotaError(input); code != "" {
+		res.ConfigurationErrorCode = code
 		return res
 	}
 	if err := ctx.Err(); err != nil {
@@ -268,14 +324,29 @@ func (r *ContainerdSandboxRuntime) RunBuildWithClient(
 		defer cancel()
 		if err := client.DeleteContainer(cleanCtx, spec.ContainerID); err == nil {
 			res.ContainerEvidence.Removed = true
-		} else if res.ContainerEvidence.CleanupFailureCode == "" {
-			res.ContainerEvidence.CleanupFailureCode = "CONTAINERD_DELETE_FAILED"
+			// Successful container deletion proves no process can remain in
+			// the container's PID namespace, even if task wait itself failed.
+			res.Evidence.ProcessGroupGone = true
+		} else {
+			if res.ContainerEvidence.CleanupFailureCode == "" {
+				res.ContainerEvidence.CleanupFailureCode = "CONTAINERD_DELETE_FAILED"
+			}
+			if res.Evidence.CleanupFailureCode == "" {
+				res.Evidence.CleanupFailureCode = "CONTAINERD_DELETE_FAILED"
+			}
+			if res.StagedArtifact != nil {
+				_ = res.StagedArtifact.Close()
+				res.StagedArtifact = nil
+			}
 		}
 	}()
 
 	res.Evidence.ProcessStarted = true
 	res.ContainerEvidence.Started = true
-	taskRes, err := client.RunTask(ctx, spec.ContainerID)
+	taskRes, err := client.RunTask(ctx, spec.ContainerID, ContainerdTaskLimits{
+		CPUTimeLimitMs:   input.Plan.Resources.CPUTimeLimitMs,
+		OutputLimitBytes: input.Plan.Resources.OutputLimitBytes,
+	})
 	if err != nil {
 		killCtx, killCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = client.KillTask(killCtx, spec.ContainerID)
@@ -291,20 +362,32 @@ func (r *ContainerdSandboxRuntime) RunBuildWithClient(
 	res.Evidence.DurationNanos = taskRes.Duration.Nanoseconds()
 	res.ContainerEvidence.TerminationVerified = true
 	res.ContainerEvidence.CPUTimeMs = taskRes.CPUTimeMs
-	res.Output = ProcessOutput{Stdout: []byte(taskRes.Stdout), Stderr: []byte(taskRes.Stderr)}
+	res.Output = ProcessOutput{Stdout: []byte(taskRes.Stdout), Stderr: []byte(taskRes.Stderr),
+		StdoutTruncated: taskRes.StdoutTruncated, StderrTruncated: taskRes.StderrTruncated,
+		BytesDropped: taskRes.OutputBytesDropped}
 	res.Evidence.StdoutTruncated = taskRes.StdoutTruncated
 	res.Evidence.StderrTruncated = taskRes.StderrTruncated
+	res.Evidence.CapturedBytes = uint64(len(taskRes.Stdout) + len(taskRes.Stderr))
 
 	switch {
-	case taskRes.TimedOut:
-		res.Evidence.Reason = TerminationBuildTimeout
-		res.BuildTimeoutCode = "BUILD_TIMEOUT"
-	case taskRes.Cancelled:
-		res.Evidence.Reason = TerminationCancelled
+	case taskRes.OutputLimitExceeded:
+		res.InfrastructureErrorCode = "BUILD_OUTPUT_LIMIT_EXCEEDED"
 	case taskRes.OOMKilled:
 		res.InfrastructureErrorCode = "BUILD_OOM_KILLED"
+	case taskRes.CPUTimeExceeded:
+		res.Evidence.Reason = TerminationBuildTimeout
+		res.BuildTimeoutCode = "BUILD_CPU_TIME_LIMIT_EXCEEDED"
+	case taskRes.TimedOut:
+		res.Evidence.Reason = TerminationBuildTimeout
+		res.BuildTimeoutCode = "BUILD_WALL_TIMEOUT"
+	case taskRes.Cancelled:
+		res.Evidence.Reason = TerminationCancelled
 	case taskRes.ExitCode != 0:
-		res.CompilerRejected = true
+		if containsInt(input.Plan.SourceRejectionExitCodes, int(taskRes.ExitCode)) {
+			res.CompilerRejected = true
+		} else {
+			res.InfrastructureErrorCode = "CONTAINERD_PROCESS_EXIT_NONZERO"
+		}
 	default:
 		if workspaceDir != "" {
 			artifact, artErr := stageLocalArtifact(workspaceDir, input)
@@ -331,12 +414,8 @@ type localStagedArtifact struct {
 }
 
 func (a *localStagedArtifact) Read(p []byte) (int, error) {
-	if a.file == nil {
-		f, err := os.Open(a.path)
-		if err != nil {
-			return 0, err
-		}
-		a.file = f
+	if a == nil || a.file == nil {
+		return 0, os.ErrClosed
 	}
 	return a.file.Read(p)
 }
@@ -405,7 +484,12 @@ func stageLocalArtifact(workspaceDir string, input Input) (StagedArtifact, error
 		}
 		return nil, err
 	}
-	defer f.Close()
+	keepFile := false
+	defer func() {
+		if !keepFile {
+			_ = f.Close()
+		}
+	}()
 
 	info, err := f.Stat()
 	if err != nil {
@@ -414,19 +498,32 @@ func stageLocalArtifact(workspaceDir string, input Input) (StagedArtifact, error
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%w: artifact is not a regular file", errArtifactUnsafe)
 	}
+	if info.Size() <= 0 || input.Plan.Resources.ArtifactLimitBytes == 0 || uint64(info.Size()) > input.Plan.Resources.ArtifactLimitBytes {
+		return nil, fmt.Errorf("%w: artifact exceeds the trusted size limit", errArtifactUnsafe)
+	}
 
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	maxArtifactBytes := int64(input.Plan.Resources.ArtifactLimitBytes)
+	written, err := io.Copy(h, io.LimitReader(f, maxArtifactBytes+1))
+	if err != nil {
 		return nil, err
+	}
+	if written <= 0 || written > maxArtifactBytes || written != info.Size() {
+		return nil, fmt.Errorf("%w: artifact changed while staging or exceeded its trusted size limit", errArtifactUnsafe)
 	}
 
 	kind := input.Plan.Artifact.Kind
 	if kind == "" {
 		kind = "executable"
 	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	keepFile = true
 
 	return &localStagedArtifact{
 		path: outPath,
+		file: f,
 		metadata: StagedArtifactMetadata{
 			Kind:            kind,
 			SizeBytes:       uint64(info.Size()),

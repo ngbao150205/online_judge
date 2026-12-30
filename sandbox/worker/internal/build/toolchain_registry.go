@@ -84,6 +84,25 @@ type ToolchainRegistry struct {
 	hostMax  ResourcePolicy
 }
 
+// PinnedImageDigest validates an OCI image reference pinned by sha256 digest
+// and returns the exact digest suffix. Mutable tags are never accepted for
+// build toolchain configuration.
+func PinnedImageDigest(imageReference string) (string, error) {
+	imageReference = strings.TrimSpace(imageReference)
+	if !safeImageReference.MatchString(imageReference) {
+		return "", invalidConfiguration("BUILD_TOOLCHAIN_IMAGE_REFERENCE_UNPINNED", nil)
+	}
+	idx := strings.LastIndex(imageReference, "@")
+	if idx <= 0 {
+		return "", invalidConfiguration("BUILD_TOOLCHAIN_IMAGE_REFERENCE_UNPINNED", nil)
+	}
+	digest := imageReference[idx+1:]
+	if _, err := parseDigest(digest); err != nil {
+		return "", invalidConfiguration("BUILD_TOOLCHAIN_IMAGE_DIGEST_INVALID", err)
+	}
+	return digest, nil
+}
+
 func NewToolchainRegistry(profiles []ToolchainProfile, hostMax ResourcePolicy) (*ToolchainRegistry, error) {
 	if !validResourcePolicy(hostMax) {
 		return nil, invalidConfiguration("BUILD_HOST_RESOURCE_POLICY_INVALID", nil)
@@ -167,7 +186,7 @@ func validateProfile(profile ToolchainProfile, hostMax ResourcePolicy) error {
 	if profile.WorkingDirectory != "/workspace" || !safeFilename(profile.SourceFilename) {
 		return invalidConfiguration("BUILD_TOOLCHAIN_SOURCE_LAYOUT_INVALID", nil)
 	}
-	if len(profile.Arguments) == 0 || len(profile.Artifact.Paths) == 0 || profile.Artifact.Kind == "" {
+	if len(profile.Arguments) == 0 || len(profile.Artifact.Paths) != 1 || profile.Artifact.Kind == "" {
 		return invalidConfiguration("BUILD_TOOLCHAIN_OUTPUT_SPEC_INVALID", nil)
 	}
 	if len(profile.SourceRejectionExitCodes) == 0 {
@@ -287,7 +306,8 @@ func validResourcePolicy(p ResourcePolicy) bool {
 		p.CPUQuotaMilli > 0 && p.CPUTimeLimitMs > 0 && p.DiskLimitMiB > 0 && p.PIDsLimit > 0 &&
 		p.CPUQuotaMilli <= uint64(math.MaxInt64/1_000_000) && p.PIDsLimit <= math.MaxInt64 &&
 		p.DiskLimitMiB <= ^uint64(0)/(1024*1024) &&
-		p.OutputLimitBytes > 0 && p.OutputLimitBytes <= math.MaxUint64-1023 && p.ArtifactLimitBytes > 0
+		p.OutputLimitBytes > 0 && p.OutputLimitBytes < uint64(math.MaxInt64) &&
+		p.ArtifactLimitBytes > 0 && p.ArtifactLimitBytes < uint64(math.MaxInt64)
 }
 
 func withinPolicy(value, maximum ResourcePolicy) bool {

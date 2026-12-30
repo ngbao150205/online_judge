@@ -82,6 +82,11 @@ func NewRunBuildHandler(runner BuildExecutor, resolve BuildInputResolver) Operat
 		}
 
 		result := runner.RunBuild(runCtx, input)
+		if result.StagedArtifact != nil {
+			defer func() {
+				_ = result.StagedArtifact.Close()
+			}()
+		}
 		return OperationResult{
 			StatusCode: http.StatusOK,
 			Data:       result,

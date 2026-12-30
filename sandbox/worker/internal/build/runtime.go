@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
+	"time"
 )
 
 // RuntimeKind identifies the sandbox execution backend.
@@ -73,15 +75,13 @@ func (r *DockerSandboxRuntime) Cleanup(_ context.Context, attempt AttemptIdentit
 
 // ContainerdConfig holds production containerd runtime settings for Linux/EKS.
 type ContainerdConfig struct {
-	SocketPath     string
-	Namespace      string
-	Snapshotter    string
-	RuntimeClass   string
-	Client         ContainerdClient
-	ImageRef       string
-	WorkspaceRoot  string
-	MemoryLimitMiB uint64
-	PidsLimit      int64
+	SocketPath          string
+	Namespace           string
+	Snapshotter         string
+	RuntimeClass        string
+	Client              ContainerdClient
+	WorkspaceRoot       string
+	RequireScratchQuota bool
 }
 
 // ContainerdSandboxRuntime is the P3 Linux/containerd implementation skeleton.
@@ -119,43 +119,32 @@ func (r *ContainerdSandboxRuntime) Prepare(_ context.Context, spec RuntimePrepar
 	if !spec.DisableNetwork {
 		return errors.New("containerd build runtime requires network disabled")
 	}
-	if spec.MemoryLimitMiB == 0 {
-		return errors.New("containerd build runtime requires positive memory limit")
+	if spec.MemoryLimitMiB == 0 || spec.PidsLimit <= 0 || spec.CPUQuotaMicros <= 0 || spec.CPUPeriodMicros <= 0 {
+		return errors.New("containerd build runtime requires positive memory, PID and CPU limits")
 	}
 	return nil
 }
 
 func (r *ContainerdSandboxRuntime) RunBuild(ctx context.Context, input Input) SandboxResult {
-	if r.cfg.Client == nil {
-		return SandboxResult{
-			InfrastructureErrorCode: "CONTAINERD_RUNTIME_NOT_IMPLEMENTED",
-			Evidence: TerminationEvidence{
-				Attempt: AttemptIdentity{
-					ExecutionID:    input.ExecutionID,
-					BuildJobID:     input.BuildJobID,
-					BuildAttemptID: input.BuildAttemptID,
-					Generation:     input.Generation,
-				},
-			},
-		}
+	identity := AttemptIdentity{ExecutionID: input.ExecutionID, BuildJobID: input.BuildJobID,
+		BuildAttemptID: input.BuildAttemptID, Generation: input.Generation}
+	if r == nil || r.cfg.Client == nil {
+		return SandboxResult{InfrastructureErrorCode: "CONTAINERD_CLIENT_UNAVAILABLE",
+			Evidence: TerminationEvidence{Attempt: identity, Reason: TerminationNotStarted}}
 	}
-
-	memMiB := r.cfg.MemoryLimitMiB
-	if memMiB == 0 {
-		memMiB = 512
+	plan := input.Plan
+	if plan.ImageReference == "" || plan.Executable == "" ||
+		plan.WorkingDirectory != "/workspace" || !validResourcePolicy(plan.Resources) {
+		return SandboxResult{ConfigurationErrorCode: "BUILD_PLAN_REQUIRED",
+			Evidence: TerminationEvidence{Attempt: identity, Reason: TerminationNotStarted}}
 	}
-	prep := RuntimePrepareSpec{
-		Attempt: AttemptIdentity{
-			ExecutionID:    input.ExecutionID,
-			BuildJobID:     input.BuildJobID,
-			BuildAttemptID: input.BuildAttemptID,
-			Generation:     input.Generation,
-		},
-		TargetProfile:  input.Profile,
-		ReadOnlyRootFS: true,
-		DisableNetwork: true,
-		MemoryLimitMiB: memMiB,
-		PidsLimit:      r.cfg.PidsLimit,
+	if code := r.scratchQuotaError(input); code != "" {
+		return SandboxResult{ConfigurationErrorCode: code,
+			Evidence: TerminationEvidence{Attempt: identity, Reason: TerminationNotStarted}}
+	}
+	if plan.Resources.PIDsLimit > math.MaxInt64 || plan.Resources.CPUQuotaMilli > uint64(math.MaxInt64/100) {
+		return SandboxResult{ConfigurationErrorCode: "BUILD_RESOURCE_POLICY_INVALID",
+			Evidence: TerminationEvidence{Attempt: identity, Reason: TerminationNotStarted}}
 	}
 
 	workspaceDir := strings.TrimSpace(input.WorkspacePath)
@@ -166,17 +155,60 @@ func (r *ContainerdSandboxRuntime) RunBuild(ctx context.Context, input Input) Sa
 		}
 		workspaceDir = r.cfg.WorkspaceRoot + "/" + wsID
 	}
-	imageRef := strings.TrimSpace(input.Plan.ImageReference)
-	if imageRef == "" {
-		imageRef = strings.TrimSpace(r.cfg.ImageRef)
+	if workspaceDir == "" {
+		return SandboxResult{ConfigurationErrorCode: "BUILD_WORKSPACE_PATH_MISSING",
+			Evidence: TerminationEvidence{Attempt: identity, Reason: TerminationNotStarted}}
 	}
-	if imageRef == "" {
-		return SandboxResult{
-			InfrastructureErrorCode: "CONTAINERD_IMAGE_REFERENCE_MISSING",
-			Evidence:                TerminationEvidence{Attempt: prep.Attempt},
+
+	const cpuPeriodMicros int64 = 100000
+	cpuQuotaMicros := int64(plan.Resources.CPUQuotaMilli * 100)
+	if cpuQuotaMicros <= 0 {
+		return SandboxResult{ConfigurationErrorCode: "BUILD_CPU_QUOTA_INVALID",
+			Evidence: TerminationEvidence{Attempt: identity, Reason: TerminationNotStarted}}
+	}
+	prep := RuntimePrepareSpec{
+		Attempt: identity, TargetProfile: input.Profile, ReadOnlyRootFS: true, DisableNetwork: true,
+		MemoryLimitMiB: plan.Resources.MemoryLimitMiB, PidsLimit: int64(plan.Resources.PIDsLimit),
+		CPUQuotaMicros: cpuQuotaMicros, CPUPeriodMicros: cpuPeriodMicros,
+	}
+	wallTimeout := time.Duration(plan.Resources.WallTimeLimitMs) * time.Millisecond
+	buildCtx, cancel := context.WithTimeout(ctx, wallTimeout)
+	defer cancel()
+	result := r.RunBuildWithClient(buildCtx, r.cfg.Client, prep, input, plan.ImageReference, workspaceDir)
+	if ctx.Err() == context.Canceled {
+		result.Evidence.Reason = TerminationCancelled
+		result.BuildTimeoutCode = ""
+	} else if ctx.Err() == context.DeadlineExceeded {
+		result.Evidence.Reason = TerminationParentDeadline
+		result.BuildTimeoutCode = ""
+	} else if buildCtx.Err() == context.DeadlineExceeded {
+		result.Evidence.Reason = TerminationBuildTimeout
+		if result.BuildTimeoutCode == "" {
+			result.BuildTimeoutCode = "BUILD_WALL_TIMEOUT"
 		}
 	}
-	return r.RunBuildWithClient(ctx, r.cfg.Client, prep, input, imageRef, workspaceDir)
+	return result
+}
+
+func (r *ContainerdSandboxRuntime) scratchQuotaError(input Input) string {
+	if r == nil || !r.cfg.RequireScratchQuota {
+		return ""
+	}
+	if !input.WorkspaceQuotaEnforced || input.WorkspaceQuotaLimitBytes == 0 || input.WorkspaceQgroupID == "" {
+		return "BUILD_SCRATCH_QUOTA_UNENFORCED"
+	}
+	if input.WorkspaceQuotaUsageBytes > input.WorkspaceQuotaLimitBytes {
+		return "BUILD_WORKSPACE_QUOTA_USAGE_INVALID"
+	}
+	if input.Plan.Resources.DiskLimitMiB == 0 ||
+		input.Plan.Resources.DiskLimitMiB > ^uint64(0)/(1024*1024) {
+		return "BUILD_RESOURCE_POLICY_INVALID"
+	}
+	maxDiskBytes := input.Plan.Resources.DiskLimitMiB * 1024 * 1024
+	if input.WorkspaceQuotaLimitBytes > maxDiskBytes {
+		return "BUILD_SCRATCH_QUOTA_EXCEEDS_PROFILE"
+	}
+	return ""
 }
 
 func (r *ContainerdSandboxRuntime) Cleanup(_ context.Context, attempt AttemptIdentity) error {

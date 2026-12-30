@@ -28,7 +28,8 @@ func main() {
 		namespace            = flag.String("containerd-namespace", "kltn-build", "containerd namespace")
 		snapshotter          = flag.String("snapshotter", "overlayfs", "containerd snapshotter")
 		runtimeClass         = flag.String("runtime", "", "containerd runtime name (optional)")
-		imageRef             = flag.String("image", "", "Build toolchain OCI image reference")
+		cppImageReference    = flag.String("cpp-image-reference", "", "Pinned GCC 14 OCI image reference ending in @sha256:<digest>")
+		pythonImageReference = flag.String("python-image-reference", "", "Pinned Python 3.12 OCI image reference ending in @sha256:<digest>")
 		workspaceRoot        = flag.String("workspace-root", "/var/lib/judge/workspaces", "Trusted workspace root directory (used when Btrfs flags are unset)")
 		workerScratchPrefix  = flag.String("worker-scratch-prefix", "", "Worker-visible workspace prefix returned in AcquireWorkspace")
 		workspaceGID         = flag.Int("workspace-gid", 0, "Numeric GID (e.g. judge-build) for chmod 02770 staging access; 0 keeps 0700 (incompatible with Btrfs flags)")
@@ -37,9 +38,15 @@ func main() {
 		btrfsMetadataRoot    = flag.String("btrfs-metadata-root", "", "Root-owned 0700 directory for Btrfs scratch ownership metadata")
 		btrfsExecutable      = flag.String("btrfs-executable", "/usr/bin/btrfs", "Path to btrfs CLI binary")
 		btrfsCommandTimeout  = flag.Duration("btrfs-command-timeout", 15*time.Second, "Timeout for individual btrfs CLI commands")
-		maxWallTime          = flag.Duration("max-wall-time", 2*time.Minute, "Maximum wall time allowed per build run")
-		memoryMiB            = flag.Uint64("memory-mib", 512, "Default container memory limit in MiB")
-		pidsLimit            = flag.Int64("pids-limit", 128, "Default container PIDs limit")
+		maxWallTime          = flag.Duration("max-wall-time", 2*time.Minute, "Maximum wall time allowed per build run and toolchain profile")
+		memoryMiB            = flag.Uint64("memory-mib", 512, "Maximum build memory in MiB (swap is disabled)")
+		pidsLimit            = flag.Int64("pids-limit", 128, "Maximum build container PIDs")
+		cpuQuotaMilli        = flag.Uint64("cpu-quota-milli", 1000, "Maximum CPU quota in millicores")
+		cpuTimeLimitMs       = flag.Uint64("cpu-time-limit-ms", 120000, "Maximum cumulative cgroup CPU time per build in milliseconds")
+		diskLimitMiB         = flag.Uint64("disk-limit-mib", 1024, "Maximum Btrfs scratch quota per build in MiB")
+		outputLimitBytes     = flag.Uint64("output-limit-bytes", 1<<20, "Maximum combined stdout and stderr bytes per build")
+		artifactLimitBytes   = flag.Uint64("artifact-limit-bytes", 16<<20, "Maximum staged artifact size per build")
+		requireScratchQuota  = flag.Bool("require-scratch-quota", true, "Fail closed unless every build workspace has a verified Btrfs qgroup quota")
 		backendURL           = flag.String("backend-url", "", "Optional Backend Host Agent mTLS HTTPS base URL (enables authorization, launch grants, heartbeat, and command loop)")
 		permitV2KeysFile     = flag.String("permit-v2-keys-file", "", "Path to Backend formatVersion=2 JHLP/2 verification key ring JSON (required with --backend-url)")
 		resourcePolicyID     = flag.String("resource-policy-id", "", "Registered resourcePolicyId for Backend workspace authorization (required with --backend-url)")
@@ -107,15 +114,38 @@ func main() {
 		}
 	}
 
+	if *requireScratchQuota && !useBtrfs {
+		log.Fatalf("build execution requires Btrfs scratch quotas; configure --btrfs-worker-root and --btrfs-metadata-root or explicitly disable --require-scratch-quota for development")
+	}
+	if *maxWallTime <= 0 || maxWallTime.Milliseconds() <= 0 || *memoryMiB == 0 || *pidsLimit <= 0 || *cpuQuotaMilli == 0 ||
+		*cpuTimeLimitMs == 0 || *diskLimitMiB == 0 || *outputLimitBytes == 0 || *artifactLimitBytes == 0 {
+		log.Fatalf("build resource policy values must all be positive")
+	}
+	cppImage := strings.TrimSpace(*cppImageReference)
+	pythonImage := strings.TrimSpace(*pythonImageReference)
+	cppDigest, err := build.PinnedImageDigest(cppImage)
+	if err != nil {
+		log.Fatalf("invalid --cpp-image-reference: %v", err)
+	}
+	pythonDigest, err := build.PinnedImageDigest(pythonImage)
+	if err != nil {
+		log.Fatalf("invalid --python-image-reference: %v", err)
+	}
+	resourcePolicy := build.ResourcePolicy{
+		WallTimeLimitMs: uint64(maxWallTime.Milliseconds()), MemoryLimitMiB: *memoryMiB,
+		MemorySwapLimitMiB: *memoryMiB, CPUQuotaMilli: *cpuQuotaMilli,
+		CPUTimeLimitMs: *cpuTimeLimitMs, DiskLimitMiB: *diskLimitMiB,
+		PIDsLimit: uint64(*pidsLimit), OutputLimitBytes: *outputLimitBytes,
+		ArtifactLimitBytes: *artifactLimitBytes,
+	}
+	profiles := build.BuiltinToolchainProfiles(
+		cppImage, cppDigest, pythonImage, pythonDigest, resourcePolicy,
+	)
 	runner, err := hostagent.NewBuildRunner(ctx, hostagent.BuildRunnerConfig{
-		SocketPath:     *containerdSock,
-		Namespace:      *namespace,
-		Snapshotter:    *snapshotter,
-		RuntimeClass:   *runtimeClass,
-		ImageRef:       *imageRef,
-		WorkspaceRoot:  cleanWorkspaceRoot,
-		MemoryLimitMiB: *memoryMiB,
-		PidsLimit:      *pidsLimit,
+		SocketPath: *containerdSock, Namespace: *namespace, Snapshotter: *snapshotter,
+		RuntimeClass: *runtimeClass, WorkspaceRoot: cleanWorkspaceRoot,
+		RequireScratchQuota: *requireScratchQuota, ToolchainProfiles: profiles,
+		HostMaxResources: resourcePolicy,
 	})
 	if err != nil {
 		log.Fatalf("init build runner: %v", err)

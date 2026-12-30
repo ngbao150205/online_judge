@@ -5,8 +5,11 @@ package build
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"path/filepath"
+	"strconv"
 	"time"
 )
 
@@ -134,15 +137,77 @@ type BuildExecutor struct {
 func (e BuildExecutor) Execute(ctx context.Context, raw BackendBuildInput) BuildResult {
 	input, err := ValidateBuildInput(raw)
 	if err != nil {
-		result := BuildResult{Attempt: raw.ClaimedAttempt, Disposition: DispositionFailed}
-		var inputErr *InputError
-		if errors.As(err, &inputErr) {
-			result.FailureKind, result.FailureCode = inputErr.Kind, inputErr.Code
-		} else {
-			result.FailureKind, result.FailureCode = FailureConfigurationError, "BUILD_INPUT_INVALID"
-		}
-		return result
+		return buildInputFailure(raw.ClaimedAttempt, err)
 	}
+	return e.executeValidated(ctx, input)
+}
+
+// ExecuteInput revalidates the Host Agent's resolved immutable Input before
+// constructing a trusted BuildPlan. Workspace paths, peer IDs and quota
+// evidence are copied only from Host Agent-owned fields; any caller-supplied
+// Plan is deliberately discarded and rebuilt from the registries.
+func (e BuildExecutor) ExecuteInput(ctx context.Context, resolved Input) BuildResult {
+	config := ImmutableConfiguration{
+		SchemaVersion: 1, ExecutionID: resolved.ExecutionID, BuildJobID: resolved.BuildJobID,
+		BuildAttemptID: resolved.BuildAttemptID, FencingGeneration: strconv.FormatUint(resolved.Generation, 10),
+		Language: resolved.Language, TargetProfile: resolved.Profile, PolicyVersion: resolved.PolicyVersion,
+		DeadlineAt: resolved.DeadlineAt.UTC().Format(time.RFC3339Nano), Limits: resolved.Limits, Artifact: resolved.Artifact,
+	}
+	encoded, err := json.Marshal(config)
+	if err != nil {
+		identity := AttemptIdentity{ExecutionID: resolved.ExecutionID, BuildJobID: resolved.BuildJobID,
+			BuildAttemptID: resolved.BuildAttemptID, Generation: resolved.Generation}
+		return buildInputFailure(identity, err)
+	}
+	raw := BackendBuildInput{
+		Source: append([]byte(nil), resolved.Source...), ExpectedSHA256: append([]byte(nil), resolved.SourceSHA256[:]...),
+		Language: resolved.Language, ImmutableConfig: encoded,
+		ClaimedAttempt: AttemptIdentity{ExecutionID: resolved.ExecutionID, BuildJobID: resolved.BuildJobID,
+			BuildAttemptID: resolved.BuildAttemptID, Generation: resolved.Generation},
+		ClaimedProfile: resolved.Profile,
+	}
+	input, err := ValidateBuildInput(raw)
+	if err != nil {
+		return buildInputFailure(raw.ClaimedAttempt, err)
+	}
+	input.WorkspaceID = resolved.WorkspaceID
+	input.WorkspacePath = resolved.WorkspacePath
+	input.ProcessUID = resolved.ProcessUID
+	input.ProcessGID = resolved.ProcessGID
+	input.WorkspaceQuotaEnforced = resolved.WorkspaceQuotaEnforced
+	input.WorkspaceQuotaLimitBytes = resolved.WorkspaceQuotaLimitBytes
+	input.WorkspaceQuotaUsageBytes = resolved.WorkspaceQuotaUsageBytes
+	input.WorkspaceQgroupID = resolved.WorkspaceQgroupID
+	if (input.ProcessUID == 0) != (input.ProcessGID == 0) {
+		return buildInputFailure(raw.ClaimedAttempt, invalidConfiguration("BUILD_PROCESS_IDENTITY_INVALID", nil))
+	}
+	if input.WorkspaceID != "" && !uuidPattern.MatchString(input.WorkspaceID) {
+		return buildInputFailure(raw.ClaimedAttempt, invalidConfiguration("BUILD_WORKSPACE_ID_INVALID", nil))
+	}
+	if input.WorkspacePath != "" && (!filepath.IsAbs(input.WorkspacePath) || filepath.Clean(input.WorkspacePath) != input.WorkspacePath) {
+		return buildInputFailure(raw.ClaimedAttempt, invalidConfiguration("BUILD_WORKSPACE_PATH_INVALID", nil))
+	}
+	if input.WorkspaceQuotaEnforced && (input.WorkspaceQuotaLimitBytes == 0 || input.WorkspaceQgroupID == "") {
+		return buildInputFailure(raw.ClaimedAttempt, invalidConfiguration("BUILD_WORKSPACE_QUOTA_EVIDENCE_INVALID", nil))
+	}
+	if input.WorkspaceQuotaEnforced && input.WorkspaceQuotaUsageBytes > input.WorkspaceQuotaLimitBytes {
+		return buildInputFailure(raw.ClaimedAttempt, invalidConfiguration("BUILD_WORKSPACE_QUOTA_USAGE_INVALID", nil))
+	}
+	return e.executeValidated(ctx, input)
+}
+
+func buildInputFailure(identity AttemptIdentity, err error) BuildResult {
+	result := BuildResult{Attempt: identity, Disposition: DispositionFailed}
+	var inputErr *InputError
+	if errors.As(err, &inputErr) {
+		result.FailureKind, result.FailureCode = inputErr.Kind, inputErr.Code
+	} else {
+		result.FailureKind, result.FailureCode = FailureConfigurationError, "BUILD_INPUT_INVALID"
+	}
+	return result
+}
+
+func (e BuildExecutor) executeValidated(ctx context.Context, input Input) BuildResult {
 	identity := AttemptIdentity{ExecutionID: input.ExecutionID, BuildJobID: input.BuildJobID,
 		BuildAttemptID: input.BuildAttemptID, Generation: input.Generation}
 	if !time.Now().Before(input.DeadlineAt) {
