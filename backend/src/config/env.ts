@@ -163,7 +163,7 @@ export function readEnvironment(input: NodeJS.ProcessEnv = process.env) {
   }
   for (const key of ['EXECUTION_CPP_IMAGE_DIGEST', 'EXECUTION_PYTHON_IMAGE_DIGEST'] as const) {
     const digest = parsed.data[key];
-    if (digest !== undefined && !/^sha256:[a-f0-9]{64}$/i.test(digest)) {
+    if (digest !== undefined && !/^sha256:[a-f0-9]{64}$/.test(digest)) {
       throw new Error(`Cấu hình môi trường không hợp lệ: ${key}`);
     }
   }

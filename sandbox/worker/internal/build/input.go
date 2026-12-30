@@ -219,7 +219,14 @@ func parseDigest(value string) ([]byte, error) {
 	if !strings.HasPrefix(value, "sha256:") || len(value) != len("sha256:")+sha256.Size*2 {
 		return nil, fmt.Errorf("expected sha256 digest")
 	}
-	decoded, err := hex.DecodeString(strings.TrimPrefix(value, "sha256:"))
+	hexPart := strings.TrimPrefix(value, "sha256:")
+	for i := 0; i < len(hexPart); i++ {
+		c := hexPart[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return nil, fmt.Errorf("invalid sha256 digest")
+		}
+	}
+	decoded, err := hex.DecodeString(hexPart)
 	if err != nil || len(decoded) != sha256.Size {
 		return nil, fmt.Errorf("invalid sha256 digest")
 	}

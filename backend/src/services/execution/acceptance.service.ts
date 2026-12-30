@@ -93,12 +93,25 @@ function validateInput(input: AcceptedExecutionInput) {
   if (input.type !== 'PLAYGROUND' && !input.problemId) throw new AppError(400, 'Thiếu problemId', 'INVALID_PROBLEM');
 }
 
-function selectedImageDigest(input: AcceptedExecutionInput, settings: AcceptanceSettings) {
-  const value = input.language === 'cpp' ? settings.cppImageDigest : settings.pythonImageDigest;
-  if (!value || !/^sha256:[a-f0-9]{64}$/i.test(value)) {
+export function selectedImageDigest(input: Pick<AcceptedExecutionInput, 'language'>, settings: Pick<AcceptanceSettings, 'cppImageDigest' | 'pythonImageDigest'>) {
+  let value: string | undefined;
+  if (input.language === 'cpp') value = settings.cppImageDigest;
+  else if (input.language === 'python') value = settings.pythonImageDigest;
+  else throw new AppError(400, 'Ngôn ngữ execution chưa được hỗ trợ', 'EXECUTION_LANGUAGE_UNSUPPORTED');
+  if (!value || !/^sha256:[a-f0-9]{64}$/.test(value)) {
     throw new AppError(503, 'Toolchain của execution chưa được pin bằng image digest', 'EXECUTION_TOOLCHAIN_NOT_CONFIGURED');
   }
   return value;
+}
+
+export function resolveLanguageProfiles(language: string, targetArch: 'amd64' | 'arm64') {
+  if (language === 'cpp') {
+    return { imageProfile: `linux-${targetArch}-cpp-gcc14`, abiProfile: `gcc-14-linux-${targetArch}` };
+  }
+  if (language === 'python') {
+    return { imageProfile: `linux-${targetArch}-python312`, abiProfile: `python-3.12-linux-${targetArch}` };
+  }
+  throw new AppError(400, 'Ngôn ngữ execution chưa được hỗ trợ', 'EXECUTION_LANGUAGE_UNSUPPORTED');
 }
 
 function resolveTargetPlatform(settings: AcceptanceSettings): 'linux/amd64' | 'linux/arm64' {
@@ -314,8 +327,7 @@ export async function acceptExecutionRequest(
     }))), 'utf8');
     if (snapshotBytes > settings.maxSnapshotBytes) throw new AppError(413, 'Snapshot testcase vượt giới hạn dung lượng', 'SNAPSHOT_TOO_LARGE');
 
-    const imageProfile = input.language === 'cpp' ? `linux-${targetArch}-cpp-gcc14` : `linux-${targetArch}-python312`;
-    const abiProfile = input.language === 'cpp' ? `gcc-14-linux-${targetArch}` : `python-3.12-linux-${targetArch}`;
+    const { imageProfile, abiProfile } = resolveLanguageProfiles(input.language, targetArch);
     const timeLimitMs = problem?.timeLimit ?? 2000;
     const memoryLimitMiB = problem?.memoryLimit ?? 256;
     const acceptedAt = new Date();

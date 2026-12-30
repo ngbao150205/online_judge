@@ -345,6 +345,6 @@ func contains(values []string, target string) bool {
 
 var (
 	safeExecutable     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
-	safeImageReference = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9./:_-]*@sha256:[a-fA-F0-9]{64}$`)
+	safeImageReference = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9./:_-]*@sha256:[a-f0-9]{64}$`)
 	allowedEnvironment = map[string]bool{"PATH": true, "LANG": true, "LC_ALL": true, "HOME": true, "TMPDIR": true}
 )

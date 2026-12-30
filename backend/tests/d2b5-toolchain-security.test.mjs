@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { requiredBuildCapability } from '../dist/src/services/build/build-control.service.js';
+import {
+  resolveLanguageProfiles,
+  selectedImageDigest,
+} from '../dist/src/services/execution/acceptance.service.js';
+
+function assertThrowsCode(fn, expectedCode) {
+  assert.throws(fn, err => {
+    const hay = `${err?.code ?? ''} ${err?.details ?? ''} ${err?.message ?? ''}`;
+    assert.ok(hay.includes(expectedCode), `expected error containing ${expectedCode}, got ${hay}`);
+    return true;
+  });
+}
+
+test('D2-B5 requiredBuildCapability matches exact approved profiles only', () => {
+  assert.equal(requiredBuildCapability('cpp', 'linux-amd64-cpp-gcc14'), 'cpp.gcc14');
+  assert.equal(requiredBuildCapability('cpp', 'linux-arm64-cpp-gcc14'), 'cpp.gcc14');
+  assert.equal(requiredBuildCapability('python', 'linux-amd64-python312'), 'python.3.12');
+  assert.equal(requiredBuildCapability('python', 'linux-arm64-python312'), 'python.3.12');
+
+  for (const [lang, profile] of [
+    ['cpp', 'evil-cpp-gcc14'],
+    ['cpp', 'linux-riscv64-cpp-gcc14'],
+    ['cpp', 'linux-amd64-python312'],
+    ['python', 'evil-python312'],
+    ['python', 'linux-riscv64-python312'],
+    ['python', 'linux-amd64-cpp-gcc14'],
+    ['c', 'linux-amd64-c-gcc14'],
+    ['js', 'linux-amd64-node20'],
+    ['ts', 'linux-amd64-ts'],
+    ['cpp', ''],
+  ]) {
+    assertThrowsCode(() => requiredBuildCapability(lang, profile), 'BUILD_TOOLCHAIN_PROFILE_UNSUPPORTED');
+  }
+});
+
+test('D2-B5 selectedImageDigest fails closed on unsupported language and invalid/uppercase digests', () => {
+  const validLower = `sha256:${'a'.repeat(64)}`;
+  const settings = { cppImageDigest: validLower, pythonImageDigest: validLower };
+  assert.equal(selectedImageDigest({ language: 'cpp' }, settings), validLower);
+  assert.equal(selectedImageDigest({ language: 'python' }, settings), validLower);
+
+  for (const lang of ['c', 'js', 'ts', 'javascript', 'typescript', '']) {
+    assertThrowsCode(() => selectedImageDigest({ language: lang }, settings), 'EXECUTION_LANGUAGE_UNSUPPORTED');
+  }
+  for (const bad of [
+    undefined,
+    '',
+    'gcc:14',
+    'gcc:latest',
+    'deadbeef',
+    `sha512:${'a'.repeat(128)}`,
+    `sha256:${'a'.repeat(63)}`,
+    `sha256:${'a'.repeat(65)}`,
+    `sha256:${'A'.repeat(64)}`,
+  ]) {
+    assertThrowsCode(
+      () => selectedImageDigest({ language: 'cpp' }, { cppImageDigest: bad, pythonImageDigest: validLower }),
+      'EXECUTION_TOOLCHAIN_NOT_CONFIGURED',
+    );
+  }
+});
+
+test('D2-B5 resolveLanguageProfiles fails closed without falling back to python', () => {
+  assert.deepEqual(resolveLanguageProfiles('cpp', 'amd64'), {
+    imageProfile: 'linux-amd64-cpp-gcc14',
+    abiProfile: 'gcc-14-linux-amd64',
+  });
+  assert.deepEqual(resolveLanguageProfiles('python', 'arm64'), {
+    imageProfile: 'linux-arm64-python312',
+    abiProfile: 'python-3.12-linux-arm64',
+  });
+  for (const lang of ['c', 'js', 'ts', 'javascript', 'typescript', '']) {
+    assertThrowsCode(() => resolveLanguageProfiles(lang, 'amd64'), 'EXECUTION_LANGUAGE_UNSUPPORTED');
+  }
+});

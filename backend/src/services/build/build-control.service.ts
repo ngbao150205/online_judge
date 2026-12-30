@@ -209,9 +209,13 @@ function resourceObject(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
-function requiredBuildCapability(language: string, profile: string): string {
-  if (language === 'cpp' && profile.endsWith('cpp-gcc14')) return 'cpp.gcc14';
-  if (language === 'python' && profile.endsWith('python312')) return 'python.3.12';
+export function requiredBuildCapability(language: string, profile: string): string {
+  if (language === 'cpp' && (profile === 'linux-amd64-cpp-gcc14' || profile === 'linux-arm64-cpp-gcc14')) {
+    return 'cpp.gcc14';
+  }
+  if (language === 'python' && (profile === 'linux-amd64-python312' || profile === 'linux-arm64-python312')) {
+    return 'python.3.12';
+  }
   return fail(status.FAILED_PRECONDITION, 'BUILD_TOOLCHAIN_PROFILE_UNSUPPORTED');
 }
 
