@@ -181,9 +181,13 @@ func (d DockerRuntime) ExecContext(ctx context.Context, name, command, stdin str
 }
 
 type boundedBuffer struct {
-	bytes.Buffer
+	// Embedding bytes.Buffer exposes ReadFrom, so io.Copy can bypass Write.
+	buf      bytes.Buffer
 	exceeded bool
 }
+
+func (b *boundedBuffer) Len() int      { return b.buf.Len() }
+func (b *boundedBuffer) Bytes() []byte { return b.buf.Bytes() }
 
 func (b *boundedBuffer) Write(data []byte) (int, error) {
 	size := len(data)
@@ -192,7 +196,7 @@ func (b *boundedBuffer) Write(data []byte) (int, error) {
 		b.exceeded = true
 	}
 	if remaining > 0 {
-		b.Buffer.Write(data[:min(size, remaining)])
+		b.buf.Write(data[:min(size, remaining)])
 	}
 	return size, nil // Continue draining the pipe; never deadlock a noisy workload.
 }

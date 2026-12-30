@@ -34,7 +34,9 @@ func TestConcurrentCommandOutput(t *testing.T) {
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
-	if out.Len() == 0 || diagnostics.Len() == 0 {
-		t.Fatal("both streams must be captured concurrently")
+	for name, stream := range map[string]*boundedBuffer{"stdout": out, "stderr": diagnostics} {
+		if stream.Len() != 65536 || !stream.exceeded {
+			t.Errorf("%s: retained %d bytes, exceeded=%t, want 65536 and true", name, stream.Len(), stream.exceeded)
+		}
 	}
 }
