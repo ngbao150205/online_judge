@@ -94,8 +94,22 @@ func TestClassifySandboxResultStrictD2B2(t *testing.T) {
 			wantDisposition: "NOT_REQUIRED",
 		},
 		{
+			name: "complete zero exit without staged artifact fails closed",
+			res: build.SandboxResult{
+				Evidence: build.TerminationEvidence{
+					ProcessStarted: true, ProcessExited: true, TerminationObserved: true,
+					ProcessGroupGone: true, ExitCode: &exitZero,
+				},
+				ContainerEvidence: build.ContainerEvidence{Created: true, Started: true, Removed: true},
+			},
+			wantStatus:      "SYSTEM_ERROR",
+			wantFailureCode: "BUILD_ARTIFACT_MISSING",
+			wantDisposition: "NOT_REQUIRED",
+		},
+		{
 			name: "complete zero exit and removed succeeds",
 			res: build.SandboxResult{
+				StagedArtifact: &trackingStagedArtifact{metadata: build.StagedArtifactMetadata{Kind: "EXECUTABLE", SizeBytes: 4}},
 				Evidence: build.TerminationEvidence{
 					ProcessStarted: true, ProcessExited: true, TerminationObserved: true,
 					ProcessGroupGone: true, ExitCode: &exitZero,

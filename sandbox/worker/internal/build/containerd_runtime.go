@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -62,6 +61,7 @@ type ContainerdTaskLimits struct {
 }
 
 type ContainerdTaskResult struct {
+	Started             bool
 	ExitCode            uint32
 	OOMKilled           bool
 	Duration            time.Duration
@@ -91,6 +91,13 @@ type ContainerdClient interface {
 // can stop, delete, and verify absence of a container by ID during recovery.
 type ContainerAbsentEnsurer interface {
 	EnsureContainerAbsent(ctx context.Context, containerID string) error
+}
+
+func containerIDForAttempt(attempt AttemptIdentity) (string, error) {
+	if attempt.BuildAttemptID == "" || strings.TrimSpace(attempt.BuildAttemptID) != attempt.BuildAttemptID || attempt.Generation == 0 {
+		return "", errors.New("valid build attempt id and positive generation are required")
+	}
+	return fmt.Sprintf("build-%s-g%d", attempt.BuildAttemptID, attempt.Generation), nil
 }
 
 // EnsureContainerAbsent delegates recovery cleanup to the underlying client.
@@ -199,19 +206,19 @@ func BuildOCISpec(prep RuntimePrepareSpec, input Input, imageRef, workspaceDir s
 	pids := int64(input.Plan.Resources.PIDsLimit)
 	cpuPeriod := expectedCPUPeriod
 	cpuQuota := expectedCPUQuota
-	containerID := fmt.Sprintf("build-%s-g%d", identity.BuildAttemptID, identity.Generation)
+	containerID, err := containerIDForAttempt(identity)
+	if err != nil {
+		return OCISpec{}, err
+	}
 
 	args := make([]string, 0, 1+len(input.Plan.Arguments))
 	args = append(args, input.Plan.Executable)
 	args = append(args, input.Plan.Arguments...)
 	env := append([]string(nil), input.Plan.Environment...)
-	if (input.ProcessUID == 0) != (input.ProcessGID == 0) {
+	if input.ProcessUID == 0 || input.ProcessGID == 0 {
 		return OCISpec{}, errors.New("OCI build spec requires both non-zero ProcessUID and ProcessGID")
 	}
-	var user *OCIUser
-	if input.ProcessUID != 0 && input.ProcessGID != 0 {
-		user = &OCIUser{UID: input.ProcessUID, GID: input.ProcessGID}
-	}
+	user := &OCIUser{UID: input.ProcessUID, GID: input.ProcessGID}
 
 	return OCISpec{
 		ContainerID: containerID, ImageRef: imageRef, Platform: "linux/amd64", User: user, Args: args, Env: env,
@@ -280,7 +287,7 @@ func (r *ContainerdSandboxRuntime) RunBuildWithClient(
 			res.Evidence.Reason = TerminationCancelled
 		} else {
 			res.Evidence.Reason = TerminationBuildTimeout
-			res.BuildTimeoutCode = "BUILD_TIMEOUT"
+			res.BuildTimeoutCode = "BUILD_WALL_TIMEOUT"
 		}
 		res.Evidence.TerminationObserved = true
 		res.ContainerEvidence.TerminationVerified = true
@@ -308,7 +315,7 @@ func (r *ContainerdSandboxRuntime) RunBuildWithClient(
 			res.Evidence.Reason = TerminationCancelled
 		} else {
 			res.Evidence.Reason = TerminationBuildTimeout
-			res.BuildTimeoutCode = "BUILD_TIMEOUT"
+			res.BuildTimeoutCode = "BUILD_WALL_TIMEOUT"
 		}
 		res.Evidence.TerminationObserved = true
 		res.ContainerEvidence.TerminationVerified = true
@@ -341,12 +348,14 @@ func (r *ContainerdSandboxRuntime) RunBuildWithClient(
 		}
 	}()
 
-	res.Evidence.ProcessStarted = true
-	res.ContainerEvidence.Started = true
 	taskRes, err := client.RunTask(ctx, spec.ContainerID, ContainerdTaskLimits{
 		CPUTimeLimitMs:   input.Plan.Resources.CPUTimeLimitMs,
 		OutputLimitBytes: input.Plan.Resources.OutputLimitBytes,
 	})
+	if err == nil || taskRes.Started {
+		res.Evidence.ProcessStarted = true
+		res.ContainerEvidence.Started = true
+	}
 	if err != nil {
 		killCtx, killCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = client.KillTask(killCtx, spec.ContainerID)
@@ -449,39 +458,14 @@ func stageLocalArtifact(workspaceDir string, input Input) (StagedArtifact, error
 	}
 
 	cleanWS := filepath.Clean(workspaceDir)
-	wsInfo, err := os.Lstat(cleanWS)
-	if err != nil {
-		return nil, err
-	}
-	if wsInfo.Mode()&os.ModeSymlink != 0 || !wsInfo.IsDir() {
-		return nil, fmt.Errorf("%w: workspace root is symlink or not a directory", errArtifactUnsafe)
-	}
-
 	outPath := filepath.Join(cleanWS, outName)
 	rel, err := filepath.Rel(cleanWS, outPath)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return nil, fmt.Errorf("%w: artifact path escaped workspace", errArtifactUnsafe)
 	}
 
-	if parentRel := filepath.Dir(rel); parentRel != "." {
-		cur := cleanWS
-		for _, seg := range strings.Split(parentRel, string(filepath.Separator)) {
-			cur = filepath.Join(cur, seg)
-			segInfo, statErr := os.Lstat(cur)
-			if statErr != nil {
-				return nil, statErr
-			}
-			if segInfo.Mode()&os.ModeSymlink != 0 || !segInfo.IsDir() {
-				return nil, fmt.Errorf("%w: artifact parent directory is symlink or invalid", errArtifactUnsafe)
-			}
-		}
-	}
-
-	f, err := os.OpenFile(outPath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := openArtifactNoFollow(cleanWS, rel)
 	if err != nil {
-		if errors.Is(err, syscall.ELOOP) {
-			return nil, fmt.Errorf("%w: symlink artifact rejected", errArtifactUnsafe)
-		}
 		return nil, err
 	}
 	keepFile := false

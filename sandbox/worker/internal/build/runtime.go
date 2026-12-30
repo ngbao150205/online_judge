@@ -211,9 +211,27 @@ func (r *ContainerdSandboxRuntime) scratchQuotaError(input Input) string {
 	return ""
 }
 
-func (r *ContainerdSandboxRuntime) Cleanup(_ context.Context, attempt AttemptIdentity) error {
-	if attempt.BuildAttemptID == "" {
-		return errors.New("build attempt id is required for cleanup")
+func (r *ContainerdSandboxRuntime) Cleanup(ctx context.Context, attempt AttemptIdentity) error {
+	if r == nil || r.cfg.Client == nil {
+		return errors.New("containerd client unavailable")
+	}
+	containerID, err := containerIDForAttempt(attempt)
+	if err != nil {
+		return err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ensurer, ok := r.cfg.Client.(ContainerAbsentEnsurer); ok {
+		return ensurer.EnsureContainerAbsent(ctx, containerID)
+	}
+	killErr := r.cfg.Client.KillTask(ctx, containerID)
+	delErr := r.cfg.Client.DeleteContainer(ctx, containerID)
+	if delErr != nil {
+		if killErr != nil {
+			return errors.Join(killErr, delErr)
+		}
+		return delErr
 	}
 	return nil
 }

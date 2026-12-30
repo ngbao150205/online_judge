@@ -121,6 +121,8 @@ func TestBuildRunnerExecutesOnlyRegistryGeneratedPlan(t *testing.T) {
 		t.Fatalf("NewBuildRunner: %v", err)
 	}
 	input := buildRunnerTestInput(t)
+	input.ProcessUID = 1000
+	input.ProcessGID = 1000
 	// A caller-supplied command is never accepted; ExecuteInput discards it and
 	// creates a fresh plan from the trusted C++ strategy/profile.
 	input.Plan = build.BuildPlan{Executable: "sh", Arguments: []string{"-c", "touch /host"}}
@@ -176,6 +178,8 @@ func TestBuildRunnerPreservesVerifiedScratchQuotaEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	input := buildRunnerTestInput(t)
+	input.ProcessUID = 1000
+	input.ProcessGID = 1000
 	input.WorkspaceQuotaEnforced = true
 	input.WorkspaceQuotaLimitBytes = 64 * 1024 * 1024
 	input.WorkspaceQuotaUsageBytes = 4096

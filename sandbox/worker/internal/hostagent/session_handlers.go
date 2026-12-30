@@ -720,8 +720,13 @@ func classifySandboxResult(ctxErr error, res build.SandboxResult) (status, failu
 		res.Evidence.TerminationObserved && res.Evidence.ProcessGroupGone &&
 		res.ContainerEvidence.Removed &&
 		res.Evidence.ExitCode != nil && *res.Evidence.ExitCode == 0:
-		status = "SUCCEEDED"
-		disposition = "STAGED"
+		if res.StagedArtifact == nil {
+			status = "SYSTEM_ERROR"
+			failureCode = "BUILD_ARTIFACT_MISSING"
+		} else {
+			status = "SUCCEEDED"
+			disposition = "STAGED"
+		}
 	default:
 		status = "UNRESOLVED"
 		failureCode = "BUILD_RUN_UNRESOLVED"

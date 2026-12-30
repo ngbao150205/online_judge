@@ -81,6 +81,7 @@ func TestSessionStoreJournalLifecycleAndPreLaunchRetry(t *testing.T) {
 		Runner: fakeJournalRunner{fn: func(_ context.Context, _ build.Input) build.SandboxResult {
 			exit := 0
 			return build.SandboxResult{
+				StagedArtifact:    &trackingStagedArtifact{metadata: build.StagedArtifactMetadata{Kind: "EXECUTABLE", SizeBytes: 4}},
 				Evidence:          build.TerminationEvidence{ProcessStarted: true, ProcessExited: true, TerminationObserved: true, ProcessGroupGone: true, ExitCode: &exit},
 				ContainerEvidence: build.ContainerEvidence{Created: true, Started: true, Removed: true},
 			}

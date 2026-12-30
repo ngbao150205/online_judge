@@ -61,6 +61,7 @@ func containerdTestInput(resources ResourcePolicy, executable string, args, arti
 		BuildJobID:     "22222222-2222-4222-8222-222222222222",
 		BuildAttemptID: "33333333-3333-4333-8333-333333333333",
 		Generation:     2, Profile: "linux-amd64-cpp-gcc14", Language: "cpp",
+		ProcessUID: 1000, ProcessGID: 1000,
 	}
 	input.Plan = BuildPlan{
 		Key:            ToolchainKey{Language: "cpp", Profile: input.Profile, Platform: "linux/amd64", ToolchainVersion: "14"},

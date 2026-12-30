@@ -69,6 +69,7 @@ func (c *capturingBuildExecutor) RunBuild(_ context.Context, input build.Input) 
 	c.lastInput = input
 	exit := 0
 	return build.SandboxResult{
+		StagedArtifact:    &trackingStagedArtifact{metadata: build.StagedArtifactMetadata{Kind: "EXECUTABLE", SizeBytes: 4}},
 		Evidence:          build.TerminationEvidence{ProcessStarted: true, ProcessExited: true, TerminationObserved: true, ProcessGroupGone: true, ExitCode: &exit},
 		ContainerEvidence: build.ContainerEvidence{Created: true, Started: true, Removed: true},
 	}

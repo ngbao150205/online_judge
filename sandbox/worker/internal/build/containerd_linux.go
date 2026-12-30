@@ -393,7 +393,7 @@ func (c *nativeContainerdClient) RunTask(ctx context.Context, containerID string
 		waitIO()
 		output := capture.snapshot()
 		return ContainerdTaskResult{
-			ExitCode: code, OOMKilled: oomKilled, Duration: dur, CPUTimeMs: cpuTimeMs,
+			Started: true, ExitCode: code, OOMKilled: oomKilled, Duration: dur, CPUTimeMs: cpuTimeMs,
 			Stdout: string(output.Stdout), Stderr: string(output.Stderr),
 			StdoutTruncated: output.StdoutTruncated, StderrTruncated: output.StderrTruncated,
 			OutputBytesDropped: output.BytesDropped, OutputLimitExceeded: outputExceeded || capture.overflowed(),
@@ -433,7 +433,7 @@ func (c *nativeContainerdClient) RunTask(ctx context.Context, containerID string
 		case status := <-exitCh:
 			code, _, waitErr := status.Result()
 			if waitErr != nil {
-				return ContainerdTaskResult{}, fmt.Errorf("read exit status %s: %w", containerID, waitErr)
+				return ContainerdTaskResult{Started: true}, fmt.Errorf("read exit status %s: %w", containerID, waitErr)
 			}
 			result := collectResult(code, false, false, false, false)
 			return result, nil

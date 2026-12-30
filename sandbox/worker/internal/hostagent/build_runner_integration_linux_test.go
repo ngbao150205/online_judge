@@ -66,6 +66,22 @@ func TestBuildRunnerContainerdEndToEndD2B2(t *testing.T) {
 	}
 	input.WorkspaceID = "44444444-4444-4444-8444-444444444444"
 	input.WorkspacePath = workspace
+	input.ProcessUID = 1000
+	input.ProcessGID = 1000
+	if os.Geteuid() == 0 {
+		if err := os.Chown(workspace, 1000, 1000); err != nil {
+			t.Fatalf("chown workspace: %v", err)
+		}
+		entries, err := os.ReadDir(workspace)
+		if err != nil {
+			t.Fatalf("readdir workspace: %v", err)
+		}
+		for _, entry := range entries {
+			if err := os.Chown(filepath.Join(workspace, entry.Name()), 1000, 1000); err != nil {
+				t.Fatalf("chown workspace entry %s: %v", entry.Name(), err)
+			}
+		}
+	}
 	// A forged command in the caller's Input must be discarded by ExecuteInput.
 	input.Plan = build.BuildPlan{Executable: "sh", Arguments: []string{"-c", "exit 0"}}
 
