@@ -337,6 +337,28 @@ func TestContainerdIntegrationB1(t *testing.T) {
 		t.Logf("PASS timeout elapsed=%s", elapsed)
 	})
 
+	t.Run("cancel_kills_and_removes", func(t *testing.T) {
+		ws := mkWS(t)
+		prep, in := makeSpec(t, "cancel", ws, 128, 32, "sleep", []string{"30"}, nil)
+		ctx, cancel := context.WithCancel(context.Background())
+		timer := time.AfterFunc(1200*time.Millisecond, cancel)
+		defer timer.Stop()
+		defer cancel()
+		start := time.Now()
+		res := rt.RunBuildWithClient(ctx, client, prep, in, imageRef, ws)
+		elapsed := time.Since(start)
+		if res.Evidence.Reason != TerminationCancelled || res.BuildTimeoutCode != "" || res.InfrastructureErrorCode != "" {
+			t.Fatalf("expected clean cancellation, got reason=%q timeout=%q infra=%q", res.Evidence.Reason, res.BuildTimeoutCode, res.InfrastructureErrorCode)
+		}
+		if !res.ContainerEvidence.Removed || !res.Evidence.ProcessGroupGone {
+			t.Fatalf("cancelled container not fully cleaned: container=%+v evidence=%+v", res.ContainerEvidence, res.Evidence)
+		}
+		if elapsed > 10*time.Second {
+			t.Fatalf("cancellation took too long: %s", elapsed)
+		}
+		t.Logf("PASS cancel elapsed=%s started=%v removed=%v", elapsed, res.ContainerEvidence.Started, res.ContainerEvidence.Removed)
+	})
+
 	t.Run("isolation_user_caps_rofs_noexec_nonet", func(t *testing.T) {
 		ws := mkWS(t)
 		script := strings.Join([]string{

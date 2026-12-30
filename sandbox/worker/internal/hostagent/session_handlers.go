@@ -688,7 +688,7 @@ func classifySandboxResult(ctxErr error, res build.SandboxResult) (status, failu
 			status = "SYSTEM_ERROR"
 			failureCode = res.InfrastructureErrorCode
 		}
-	case ctxErr == context.Canceled:
+	case errors.Is(ctxErr, context.Canceled) || res.Evidence.Reason == build.TerminationCancelled:
 		if terminationUncertain {
 			status = "UNRESOLVED"
 			failureCode = "BUILD_RUN_UNRESOLVED"
@@ -696,7 +696,7 @@ func classifySandboxResult(ctxErr error, res build.SandboxResult) (status, failu
 			status = "CANCELLED"
 			failureCode = "CANCELLED"
 		}
-	case res.BuildTimeoutCode != "" || ctxErr == context.DeadlineExceeded:
+	case res.BuildTimeoutCode != "" || errors.Is(ctxErr, context.DeadlineExceeded):
 		if terminationUncertain {
 			status = "UNRESOLVED"
 			failureCode = "BUILD_RUN_UNRESOLVED"

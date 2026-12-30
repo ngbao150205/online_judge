@@ -283,7 +283,7 @@ func (r *ContainerdSandboxRuntime) RunBuildWithClient(
 		return res
 	}
 	if err := ctx.Err(); err != nil {
-		if err == context.Canceled {
+		if errors.Is(err, context.Canceled) {
 			res.Evidence.Reason = TerminationCancelled
 		} else {
 			res.Evidence.Reason = TerminationBuildTimeout
@@ -307,11 +307,22 @@ func (r *ContainerdSandboxRuntime) RunBuildWithClient(
 	res.ContainerEvidence.ContainerName = spec.ContainerID
 
 	if err := client.EnsureImage(ctx, spec.ImageRef); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+			if errors.Is(ctxErr, context.Canceled) {
+				res.Evidence.Reason = TerminationCancelled
+			} else {
+				res.Evidence.Reason = TerminationBuildTimeout
+				res.BuildTimeoutCode = "BUILD_WALL_TIMEOUT"
+			}
+			res.Evidence.TerminationObserved = true
+			res.ContainerEvidence.TerminationVerified = true
+			return res
+		}
 		res.InfrastructureErrorCode = "CONTAINERD_IMAGE_ERROR"
 		return res
 	}
 	if err := ctx.Err(); err != nil {
-		if err == context.Canceled {
+		if errors.Is(err, context.Canceled) {
 			res.Evidence.Reason = TerminationCancelled
 		} else {
 			res.Evidence.Reason = TerminationBuildTimeout
@@ -360,6 +371,15 @@ func (r *ContainerdSandboxRuntime) RunBuildWithClient(
 		killCtx, killCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = client.KillTask(killCtx, spec.ContainerID)
 		killCancel()
+		if ctxErr := ctx.Err(); ctxErr != nil && !taskRes.Started && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+			if errors.Is(ctxErr, context.Canceled) {
+				res.Evidence.Reason = TerminationCancelled
+			} else {
+				res.Evidence.Reason = TerminationBuildTimeout
+				res.BuildTimeoutCode = "BUILD_WALL_TIMEOUT"
+			}
+			return res
+		}
 		res.InfrastructureErrorCode = "CONTAINERD_TASK_FAILED"
 		return res
 	}

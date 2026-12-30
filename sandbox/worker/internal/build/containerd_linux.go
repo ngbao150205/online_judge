@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"errors"
 	"github.com/containerd/containerd"
 	"github.com/containerd/containerd/cio"
 	"github.com/containerd/containerd/containers"
@@ -438,7 +439,8 @@ func (c *nativeContainerdClient) RunTask(ctx context.Context, containerID string
 			result := collectResult(code, false, false, false, false)
 			return result, nil
 		case <-ctx.Done():
-			return terminate(ctx.Err() == context.DeadlineExceeded, ctx.Err() == context.Canceled, false, false)
+			ctxErr := ctx.Err()
+			return terminate(errors.Is(ctxErr, context.DeadlineExceeded), errors.Is(ctxErr, context.Canceled), false, false)
 		case <-capture.over:
 			return terminate(false, false, false, true)
 		case <-ticker.C:
@@ -568,7 +570,7 @@ func readCgroupV2Stats(cgroupDir string) (oomKilled bool, cpuTimeMs uint64) {
 	if raw, err := os.ReadFile(filepath.Join(cgroupDir, "memory.events")); err == nil {
 		for _, line := range strings.Split(string(raw), "\n") {
 			fields := strings.Fields(line)
-			if len(fields) == 2 && fields[0] == "oom_kill" {
+			if len(fields) == 2 && (fields[0] == "oom_kill" || fields[0] == "oom_group_kill") {
 				if v, parseErr := strconv.ParseUint(fields[1], 10, 64); parseErr == nil && v > 0 {
 					oomKilled = true
 				}

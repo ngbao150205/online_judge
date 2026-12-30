@@ -222,11 +222,13 @@ func (r *ContainerdSandboxRuntime) Cleanup(ctx context.Context, attempt AttemptI
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	if ensurer, ok := r.cfg.Client.(ContainerAbsentEnsurer); ok {
-		return ensurer.EnsureContainerAbsent(ctx, containerID)
+		return ensurer.EnsureContainerAbsent(cleanCtx, containerID)
 	}
-	killErr := r.cfg.Client.KillTask(ctx, containerID)
-	delErr := r.cfg.Client.DeleteContainer(ctx, containerID)
+	killErr := r.cfg.Client.KillTask(cleanCtx, containerID)
+	delErr := r.cfg.Client.DeleteContainer(cleanCtx, containerID)
 	if delErr != nil {
 		if killErr != nil {
 			return errors.Join(killErr, delErr)
