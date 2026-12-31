@@ -15,12 +15,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -55,6 +56,7 @@ type config struct {
 	sqsWaitTimeSeconds   int
 	sqsVisibilityTimeout int
 	sqsMaxBackoff        time.Duration
+	metricsListen        string
 }
 
 type attemptParams struct {
@@ -115,6 +117,7 @@ func parseFlags() (config, attemptParams) {
 	flag.IntVar(&cfg.sqsWaitTimeSeconds, "sqs-wait-time-seconds", 20, "SQS long-poll wait time seconds (0-20)")
 	flag.IntVar(&cfg.sqsVisibilityTimeout, "sqs-visibility-timeout", 60, "SQS message visibility timeout seconds (15-43200)")
 	flag.DurationVar(&cfg.sqsMaxBackoff, "sqs-max-backoff", 60*time.Second, "Maximum retry visibility backoff for Build Command SQS consumer")
+	flag.StringVar(&cfg.metricsListen, "metrics-listen", envOrDefault("BUILD_WORKER_METRICS_LISTEN", ""), "Optional HTTP listen address for /metrics (disabled when empty)")
 
 	flag.StringVar(&attempt.executionID, "execution-id", "", "Optional single-shot execution ID")
 	flag.StringVar(&attempt.buildJobID, "build-job-id", "", "Optional single-shot build job ID")
@@ -176,6 +179,11 @@ func validateConfig(cfg config) error {
 		}
 	} else if cfg.capability == "javascript.node24" || cfg.capability == "typescript.tsc59" {
 		return errors.New("Node capability requires exact Node profile")
+	}
+	if strings.TrimSpace(cfg.metricsListen) != "" {
+		if _, _, err := net.SplitHostPort(strings.TrimSpace(cfg.metricsListen)); err != nil {
+			return fmt.Errorf("invalid --metrics-listen: %w", err)
+		}
 	}
 	if err := validateSQSConfig(cfg); err != nil {
 		return err
@@ -309,7 +317,52 @@ func executeAttempt(
 	quotaPolicy string,
 	workspaceQuotaBytes int64,
 	resourcePolicyID string,
+	slots *localSlotTracker,
 ) (outcome attemptOutcome, retErr error) {
+	if slots == nil {
+		slots = newLocalSlotTracker(0, nil)
+	}
+	if err := slots.Reserve(attempt.attemptID); err != nil {
+		return attemptOutcome{}, err
+	}
+	var (
+		cleanupRelease     func(reason string) (string, error)
+		cleanupReason      = "BUILD_FAILED"
+		cleanupEndUse      func() error
+		cleanupFailed      bool
+		cleanupFailureCode string
+		cleanupExtraErr    error
+	)
+	defer func() {
+		slots.EnterResetting(cleanupReason, attempt.attemptID)
+		if cleanupExtraErr != nil {
+			retErr = errors.Join(retErr, cleanupExtraErr)
+		}
+		if cleanupEndUse != nil {
+			if endErr := cleanupEndUse(); endErr != nil {
+				cleanupFailed = true
+				if cleanupFailureCode == "" {
+					cleanupFailureCode = "END_WORKSPACE_USE_FAILED"
+				}
+				retErr = errors.Join(retErr, endErr)
+			}
+		}
+		if cleanupRelease != nil {
+			if code, relErr := cleanupRelease(cleanupReason); relErr != nil {
+				cleanupFailed = true
+				if cleanupFailureCode == "" {
+					cleanupFailureCode = code
+				}
+				retErr = errors.Join(retErr, relErr)
+			}
+		}
+		if cleanupFailed {
+			slots.Quarantine(cleanupFailureCode, attempt.attemptID)
+		} else {
+			slots.FinishReset(cleanupReason, attempt.attemptID)
+		}
+	}()
+
 	ref := &workerv1.AttemptRef{
 		ExecutionId:       attempt.executionID,
 		BuildJobId:        attempt.buildJobID,
@@ -443,19 +496,20 @@ func executeAttempt(
 			return attemptOutcome{}, err
 		}
 		outcome.WorkspaceID = ws.WorkspaceID
-		releaseReason := "BUILD_FAILED"
-		defer func() {
-			relReqID, idErr := newUUIDv4()
-			if idErr != nil {
-				retErr = errors.Join(retErr, fmt.Errorf("generate ReleaseWorkspace requestId: %w", idErr))
-				return
+		if wsID := ws.WorkspaceID; wsID != "" {
+			cleanupRelease = func(reason string) (string, error) {
+				relReqID, idErr := newUUIDv4()
+				if idErr != nil {
+					return "RELEASE_WORKSPACE_ID_FAILED", fmt.Errorf("generate ReleaseWorkspace requestId: %w", idErr)
+				}
+				relCtx, cancelRel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancelRel()
+				if relErr := hostAgent.ReleaseWorkspace(relCtx, relReqID, identity, wsID, reason); relErr != nil {
+					return "RELEASE_WORKSPACE_FAILED", fmt.Errorf("release workspace: %w", relErr)
+				}
+				return "", nil
 			}
-			relCtx, cancelRel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancelRel()
-			if relErr := hostAgent.ReleaseWorkspace(relCtx, relReqID, identity, ws.WorkspaceID, releaseReason); relErr != nil {
-				retErr = errors.Join(retErr, fmt.Errorf("release workspace: %w", relErr))
-			}
-		}()
+		}
 
 		if strings.TrimSpace(ws.WorkerPath) == "" {
 			return attemptOutcome{}, errors.New("host agent AcquireWorkspace omitted workerPath")
@@ -488,15 +542,13 @@ func executeAttempt(
 			}
 			return nil
 		}
-		defer func() {
-			if endErr := endUse(); endErr != nil {
-				retErr = errors.Join(retErr, endErr)
-			}
-		}()
+		cleanupEndUse = endUse
 		if err := stageSourceFile(ws.WorkerPath, srcRelPath, inputResp.GetSource()); err != nil {
 			return attemptOutcome{}, err
 		}
 		if err := endUse(); err != nil {
+			cleanupFailed = true
+			cleanupFailureCode = "END_WORKSPACE_USE_FAILED"
 			return attemptOutcome{}, err
 		}
 		deadline := validatedInput.DeadlineAt
@@ -507,6 +559,7 @@ func executeAttempt(
 		if err != nil {
 			return attemptOutcome{}, fmt.Errorf("generate RunBuild requestId: %w", err)
 		}
+		slots.EnterBusy(attempt.attemptID)
 		run, err := hostAgent.RunBuild(workCtx, runReqID, identity, RunBuildRequest{
 			WorkerBootID:       workerBootID,
 			WorkspaceID:        ws.WorkspaceID,
@@ -575,6 +628,7 @@ func executeAttempt(
 
 			var uploadErr error
 			if reportedStatus == workerv1.BuildResultStatus_BUILD_RESULT_SUCCEEDED {
+				slots.EnterUploading(attempt.attemptID)
 				stageArtifact := func() ([]byte, uint64, error) {
 					artBeginReqID, idErr := newUUIDv4()
 					if idErr != nil {
@@ -587,11 +641,22 @@ func executeAttempt(
 					defer func() {
 						artEndReqID, idErr := newUUIDv4()
 						if idErr != nil {
+							cleanupFailed = true
+							if cleanupFailureCode == "" {
+								cleanupFailureCode = "END_ARTIFACT_USE_ID_FAILED"
+							}
+							cleanupExtraErr = errors.Join(cleanupExtraErr, fmt.Errorf("generate artifact EndWorkspaceUse requestId: %w", idErr))
 							return
 						}
 						endCtx, cancelEnd := context.WithTimeout(context.Background(), 5*time.Second)
 						defer cancelEnd()
-						_ = hostAgent.EndWorkspaceUse(endCtx, artEndReqID, identity, ws.WorkspaceID, artLease.WorkspaceUseLeaseID)
+						if artEndErr := hostAgent.EndWorkspaceUse(endCtx, artEndReqID, identity, ws.WorkspaceID, artLease.WorkspaceUseLeaseID); artEndErr != nil {
+							cleanupFailed = true
+							if cleanupFailureCode == "" {
+								cleanupFailureCode = "END_ARTIFACT_USE_FAILED"
+							}
+							cleanupExtraErr = errors.Join(cleanupExtraErr, fmt.Errorf("end artifact workspace use: %w", artEndErr))
+						}
 					}()
 					return uploadArtifactAndManifest(workCtx, ws.WorkerPath, cfgMeta, uploadTarget, completionEventID)
 				}
@@ -610,6 +675,7 @@ func executeAttempt(
 				}
 			}
 
+			slots.EnterSettling(attempt.attemptID)
 			reportResp, reportErr := client.ReportBuildResult(workCtx, reportReq)
 			if reportErr != nil {
 				if uploadErr != nil {
@@ -647,9 +713,9 @@ func executeAttempt(
 				}
 			}
 
-			releaseReason = "BUILD_COMPLETE"
+			cleanupReason = "BUILD_COMPLETE"
 		} else if res.Status == "SUCCEEDED" {
-			releaseReason = "BUILD_COMPLETE"
+			cleanupReason = "BUILD_COMPLETE"
 		}
 	}
 
@@ -752,7 +818,33 @@ func run() error {
 	if hbInterval <= 0 {
 		hbInterval = 5 * time.Second
 	}
-	var activeSlots uint32
+	slots := newLocalSlotTracker(0, func(format string, args ...any) {
+		fmt.Fprintf(os.Stderr, format+"\n", args...)
+	})
+	if addr := strings.TrimSpace(cfg.metricsListen); addr != "" {
+		mux := http.NewServeMux()
+		mux.Handle("/metrics", slots.metricsHandler())
+		metricsSrv := &http.Server{
+			Addr:              addr,
+			Handler:           mux,
+			ReadHeaderTimeout: 5 * time.Second,
+		}
+		ln, listenErr := net.Listen("tcp", addr)
+		if listenErr != nil {
+			return fmt.Errorf("listen metrics endpoint %s: %w", addr, listenErr)
+		}
+		fmt.Fprintf(os.Stderr, "build-worker: metrics endpoint listening addr=%s\n", ln.Addr().String())
+		go func() {
+			if serveErr := metricsSrv.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+				fmt.Fprintf(os.Stderr, "build-worker: metrics server error: %v\n", serveErr)
+			}
+		}()
+		defer func() {
+			shutCtx, cancelShut := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancelShut()
+			_ = metricsSrv.Shutdown(shutCtx)
+		}()
+	}
 	drainCh := make(chan string, 1)
 	drainAckCh := make(chan *workerv1.DrainAck, 1)
 	hbDone := make(chan struct{})
@@ -840,9 +932,9 @@ func run() error {
 							RenewalSequence:   seq,
 							Capacity: &workerv1.ResourceCapacity{
 								MaxSlots:    uint32(cfg.maxSlots),
-								ActiveSlots: atomic.LoadUint32(&activeSlots),
+								ActiveSlots: slots.ActiveSlots(),
 							},
-							Healthy:   true,
+							Healthy:   slots.Healthy(),
 							RequestId: eventID,
 						},
 					},
@@ -883,9 +975,7 @@ func run() error {
 			stopControl("")
 			return err
 		}
-		atomic.StoreUint32(&activeSlots, 1)
-		outcome, err := executeAttempt(hbCtx, client, hostAgent, cfg.bootID, ack.GetConnection(), attempt, cfg.leaseRenewInterval, cfg.quotaPolicy, cfg.workspaceQuotaBytes, cfg.resourcePolicyID)
-		atomic.StoreUint32(&activeSlots, 0)
+		outcome, err := executeAttempt(hbCtx, client, hostAgent, cfg.bootID, ack.GetConnection(), attempt, cfg.leaseRenewInterval, cfg.quotaPolicy, cfg.workspaceQuotaBytes, cfg.resourcePolicyID, slots)
 		cause := context.Cause(hbCtx)
 		drainReason := ""
 		if ctx.Err() != nil {
@@ -918,9 +1008,8 @@ func run() error {
 			waitTimeSeconds:   int32(cfg.sqsWaitTimeSeconds),
 			visibilityTimeout: int32(cfg.sqsVisibilityTimeout),
 			maxBackoff:        cfg.sqsMaxBackoff,
+			canAccept:         slots.CanAccept,
 		}, func(attemptCtx context.Context, a attemptParams) (attemptOutcome, error) {
-			atomic.StoreUint32(&activeSlots, 1)
-			defer atomic.StoreUint32(&activeSlots, 0)
 			return executeAttempt(
 				attemptCtx,
 				client,
@@ -932,6 +1021,7 @@ func run() error {
 				cfg.quotaPolicy,
 				cfg.workspaceQuotaBytes,
 				cfg.resourcePolicyID,
+				slots,
 			)
 		})
 		fmt.Fprintf(os.Stderr, "build-worker: sqs consumer enabled (profile=%s, wait=%ds, visibility=%ds)\n", cfg.profile, cfg.sqsWaitTimeSeconds, cfg.sqsVisibilityTimeout)
@@ -940,6 +1030,8 @@ func run() error {
 		drainReason := ""
 		if ctx.Err() != nil {
 			drainReason = "GRACEFUL_SHUTDOWN"
+		} else if errors.Is(runErr, errSlotQuarantined) {
+			drainReason = "SLOT_QUARANTINED"
 		}
 		stopControl(drainReason)
 		if ctx.Err() == nil && cause != nil && !errors.Is(cause, context.Canceled) {

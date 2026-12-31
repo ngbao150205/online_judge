@@ -100,6 +100,7 @@ type buildCommandEnvelope struct {
 }
 
 type sqsConsumerConfig struct {
+	canAccept               func() bool
 	queueURL                string
 	profile                 string
 	waitTimeSeconds         int32
@@ -450,6 +451,9 @@ func isReceiptInvalidError(err error) bool {
 }
 
 func classifyAttemptResult(ctxErr error, err error) (sqsAction, string) {
+	if ctxErr == nil && errors.Is(err, errSlotQuarantined) {
+		return sqsActionBackoff, "SLOT_QUARANTINED"
+	}
 	if err == nil {
 		return sqsActionDelete, "SUCCEEDED"
 	}
@@ -654,6 +658,10 @@ func (c *buildSQSConsumer) Run(ctx context.Context) error {
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if c.cfg.canAccept != nil && !c.cfg.canAccept() {
+			c.cfg.logf("build-worker: sqs consumer stopped reason=SLOT_QUARANTINED")
+			return errSlotQuarantined
 		}
 		resp, err := c.client.ReceiveMessage(ctx, &sqs.ReceiveMessageInput{
 			QueueUrl:            aws.String(c.cfg.queueURL),
