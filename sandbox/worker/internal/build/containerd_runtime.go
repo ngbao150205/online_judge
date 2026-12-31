@@ -38,11 +38,14 @@ type OCIUser struct {
 	GID uint32
 }
 
+const DefaultBuildOOMScoreAdj = 500
+
 type OCISpec struct {
 	ContainerID     string
 	ImageRef        string
 	Platform        string
 	User            *OCIUser
+	OOMScoreAdj     int
 	Args            []string
 	Env             []string
 	WorkingDir      string
@@ -221,7 +224,7 @@ func BuildOCISpec(prep RuntimePrepareSpec, input Input, imageRef, workspaceDir s
 	user := &OCIUser{UID: input.ProcessUID, GID: input.ProcessGID}
 
 	return OCISpec{
-		ContainerID: containerID, ImageRef: imageRef, Platform: "linux/amd64", User: user, Args: args, Env: env,
+		ContainerID: containerID, ImageRef: imageRef, Platform: "linux/amd64", User: user, OOMScoreAdj: DefaultBuildOOMScoreAdj, Args: args, Env: env,
 		WorkingDir: input.Plan.WorkingDirectory, ReadOnlyRootFS: true, DisableNetwork: true,
 		NoNewPrivileges: true,
 		Namespaces:      []string{"pid", "ipc", "uts", "mount", "network", "cgroup"},
@@ -305,6 +308,13 @@ func (r *ContainerdSandboxRuntime) RunBuildWithClient(
 	}
 	res.ContainerEvidence.ContainerID = spec.ContainerID
 	res.ContainerEvidence.ContainerName = spec.ContainerID
+
+	if workspaceDir != "" {
+		if err := validateArtifactPathsBeforeRun(workspaceDir, input); err != nil {
+			res.InfrastructureErrorCode = "BUILD_ARTIFACT_INVALID"
+			return res
+		}
+	}
 
 	if err := client.EnsureImage(ctx, spec.ImageRef); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
@@ -467,6 +477,41 @@ func (a *localStagedArtifact) MarshalJSON() ([]byte, error) {
 }
 
 var errArtifactUnsafe = errors.New("staged artifact is unsafe or not a regular file")
+
+func validateArtifactPathsBeforeRun(workspaceDir string, input Input) error {
+	cleanWS := filepath.Clean(workspaceDir)
+	for _, raw := range input.Plan.Artifact.Paths {
+		if !safeRelativePath(raw) {
+			return fmt.Errorf("%w: artifact path is invalid", errArtifactUnsafe)
+		}
+		rel := filepath.Clean(raw)
+		parts := strings.Split(filepath.ToSlash(rel), "/")
+		cur := cleanWS
+		for i, part := range parts {
+			if part == "" || part == "." || part == ".." {
+				return fmt.Errorf("%w: artifact path component is invalid", errArtifactUnsafe)
+			}
+			cur = filepath.Join(cur, part)
+			if !strings.HasPrefix(cur, cleanWS+string(filepath.Separator)) {
+				return fmt.Errorf("%w: artifact path escaped workspace", errArtifactUnsafe)
+			}
+			fi, err := os.Lstat(cur)
+			if errors.Is(err, os.ErrNotExist) {
+				break
+			}
+			if err != nil {
+				return fmt.Errorf("%w: inspect artifact path: %v", errArtifactUnsafe, err)
+			}
+			if fi.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("%w: pre-existing symlink in artifact path rejected", errArtifactUnsafe)
+			}
+			if i < len(parts)-1 && !fi.IsDir() {
+				return fmt.Errorf("%w: artifact parent is not a directory", errArtifactUnsafe)
+			}
+		}
+	}
+	return nil
+}
 
 func stageLocalArtifact(workspaceDir string, input Input) (StagedArtifact, error) {
 	outName := "a.out"

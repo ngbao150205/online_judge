@@ -96,8 +96,8 @@ function validateInput(input: AcceptedExecutionInput) {
   if (input.type !== 'PLAYGROUND' && !input.problemId) throw new AppError(400, 'Thiếu problemId', 'INVALID_PROBLEM');
 }
 
-export function selectedImageDigest(input: Pick<AcceptedExecutionInput, 'language'>, settings: Pick<AcceptanceSettings, 'cppImageDigest' | 'pythonImageDigest' | 'nodeImageDigest'>) {
-  const profile = findActiveBuildProfile(input.language, 'linux/amd64');
+export function selectedImageDigest(input: Pick<AcceptedExecutionInput, 'language'>, settings: Pick<AcceptanceSettings, 'cppImageDigest' | 'pythonImageDigest' | 'nodeImageDigest' | 'targetPlatform'>) {
+  const profile = findActiveBuildProfile(input.language, settings.targetPlatform ?? 'linux/amd64');
   if (!profile) throw new AppError(400, 'Ngôn ngữ execution chưa được hỗ trợ', 'EXECUTION_LANGUAGE_UNSUPPORTED');
   const value = settings[profile.digestSetting];
   if (!value || !/^sha256:[a-f0-9]{64}$/.test(value)) {

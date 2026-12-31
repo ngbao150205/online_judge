@@ -159,6 +159,9 @@ func (c *nativeContainerdClient) CreateContainer(ctx context.Context, spec OCISp
 	if spec.Platform != "linux/amd64" {
 		return fmt.Errorf("unsupported build OCI platform %q", spec.Platform)
 	}
+	if spec.OOMScoreAdj < 0 || spec.OOMScoreAdj > 1000 {
+		return fmt.Errorf("invalid build OCI OOMScoreAdj %d (must be 0..1000)", spec.OOMScoreAdj)
+	}
 	img, _, err := c.resolveImage(ctx, spec.ImageRef)
 	if err != nil {
 		return fmt.Errorf("resolve image %s: %w", spec.ImageRef, err)
@@ -215,6 +218,8 @@ func (c *nativeContainerdClient) CreateContainer(ctx context.Context, spec OCISp
 			s.Process = &specs.Process{}
 		}
 		s.Process.Capabilities = &specs.LinuxCapabilities{}
+		oomScoreAdj := spec.OOMScoreAdj
+		s.Process.OOMScoreAdj = &oomScoreAdj
 		if spec.User != nil {
 			s.Process.User = specs.User{
 				UID:            spec.User.UID,

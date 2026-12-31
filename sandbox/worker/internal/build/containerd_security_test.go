@@ -28,10 +28,16 @@ func TestStageLocalArtifactRejectsSymlinkFIFOAndOversizedFiles(t *testing.T) {
 	}
 	res := rt.RunBuildWithClient(context.Background(), fake, prep, input, containerdTestImage, ws)
 	if res.InfrastructureErrorCode != "BUILD_ARTIFACT_INVALID" || res.StagedArtifact != nil {
-		t.Fatalf("symlink artifact: got infra=%q staged=%v", res.InfrastructureErrorCode, res.StagedArtifact)
+		t.Fatalf("pre-existing symlink artifact: got infra=%q staged=%v", res.InfrastructureErrorCode, res.StagedArtifact)
 	}
-	if !res.Evidence.StdoutTruncated {
-		t.Fatalf("expected StdoutTruncated=true propagated into TerminationEvidence")
+	if res.ContainerEvidence.Created {
+		t.Fatalf("pre-existing symlink artifact must fail closed before container creation")
+	}
+	if got, err := os.ReadFile(outside); err != nil || string(got) != "secret" {
+		t.Fatalf("outside symlink target was modified: data=%q err=%v", string(got), err)
+	}
+	if staged, err := stageLocalArtifact(ws, input); err == nil || staged != nil {
+		t.Fatalf("post-run stageLocalArtifact must still reject symlink artifact: staged=%v err=%v", staged, err)
 	}
 
 	wsFIFO := t.TempDir()
@@ -42,6 +48,9 @@ func TestStageLocalArtifactRejectsSymlinkFIFOAndOversizedFiles(t *testing.T) {
 	res = rt.RunBuildWithClient(context.Background(), fake, prep, input, containerdTestImage, wsFIFO)
 	if res.InfrastructureErrorCode != "BUILD_ARTIFACT_INVALID" || res.StagedArtifact != nil {
 		t.Fatalf("FIFO artifact: got infra=%q staged=%v", res.InfrastructureErrorCode, res.StagedArtifact)
+	}
+	if !res.Evidence.StdoutTruncated {
+		t.Fatalf("expected StdoutTruncated=true propagated into TerminationEvidence")
 	}
 
 	wsEmpty := t.TempDir()
@@ -68,4 +77,34 @@ func TestStageLocalArtifactRejectsSymlinkFIFOAndOversizedFiles(t *testing.T) {
 		t.Fatalf("valid regular artifact: got infra=%q staged=%+v", res.InfrastructureErrorCode, res.StagedArtifact)
 	}
 	_ = res.StagedArtifact.Close()
+}
+
+func TestContainerdHardeningOOMScoreAdjAndPreRunParentSymlink(t *testing.T) {
+	resources := containerdTestResources(256, 32, 1000)
+	input, prep := containerdTestInput(resources, "tsc", []string{"main.ts"}, []string{"out/main.js"})
+	ws := t.TempDir()
+	spec, err := BuildOCISpec(prep, input, containerdTestImage, ws)
+	if err != nil {
+		t.Fatalf("BuildOCISpec failed: %v", err)
+	}
+	if spec.OOMScoreAdj != DefaultBuildOOMScoreAdj || spec.OOMScoreAdj <= 0 || spec.OOMScoreAdj > 1000 {
+		t.Fatalf("unexpected OOMScoreAdj: got %d want %d", spec.OOMScoreAdj, DefaultBuildOOMScoreAdj)
+	}
+
+	outsideDir := t.TempDir()
+	if err := os.Symlink(outsideDir, filepath.Join(ws, "out")); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := NewContainerdSandboxRuntime(ContainerdConfig{SocketPath: "/run/containerd/containerd.sock", Namespace: "kltn-build"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeContainerdClient{result: ContainerdTaskResult{ExitCode: 0, Duration: time.Millisecond}}
+	res := rt.RunBuildWithClient(context.Background(), fake, prep, input, containerdTestImage, ws)
+	if res.InfrastructureErrorCode != "BUILD_ARTIFACT_INVALID" || res.StagedArtifact != nil {
+		t.Fatalf("parent symlink out/: got infra=%q staged=%v", res.InfrastructureErrorCode, res.StagedArtifact)
+	}
+	if res.ContainerEvidence.Created {
+		t.Fatalf("parent symlink out/ must be rejected before container creation")
+	}
 }

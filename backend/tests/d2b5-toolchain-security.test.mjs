@@ -48,6 +48,9 @@ test('D2-B5 selectedImageDigest fails closed on unsupported language and invalid
   assert.equal(selectedImageDigest({ language: 'python' }, settings), validLower);
 
   assert.equal(selectedImageDigest({ language: 'c' }, settings), validLower);
+  assert.equal(selectedImageDigest({ language: 'cpp' }, { ...settings, targetPlatform: 'linux/arm64' }), validLower);
+  assert.equal(selectedImageDigest({ language: 'python' }, { ...settings, targetPlatform: 'linux/arm64' }), validLower);
+  assertThrowsCode(() => selectedImageDigest({ language: 'c' }, { ...settings, targetPlatform: 'linux/arm64' }), 'EXECUTION_LANGUAGE_UNSUPPORTED');
   for (const lang of ['js', 'ts', 'javascript', 'typescript', '']) {
     assertThrowsCode(() => selectedImageDigest({ language: lang }, settings), 'EXECUTION_LANGUAGE_UNSUPPORTED');
   }
