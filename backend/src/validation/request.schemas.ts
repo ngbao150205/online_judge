@@ -10,7 +10,8 @@ const difficulty = z.enum(['EASY', 'MEDIUM', 'HARD']);
 const sourceCode = z.string().refine(value => value.trim().length > 0, 'Mã nguồn không được để trống')
   .refine(value => Buffer.byteLength(value, 'utf8') <= 65536, 'Mã nguồn tối đa 64 KiB');
 const inputText = z.string().refine(value => Buffer.byteLength(value, 'utf8') <= 65536, 'Nội dung tối đa 64 KiB');
-const language = z.enum(['python', 'cpp']);
+const legacyLanguage = z.enum(['python', 'cpp']);
+const language = z.enum(['python', 'cpp', 'c']);
 const optionalProblemId = uuid.nullish();
 
 export const idParams = z.object({ id: uuid });
@@ -38,7 +39,7 @@ export const runBody = z.object({ ...execution, problemId: optionalProblemId, cu
 // Preserve this legacy field through validation so canonical handlers can reject
 // non-empty create-time stdin instead of silently stripping it.
 export const problemExecutionBody = z.object({ ...execution, problemId: uuid, customInput: z.unknown().optional() });
-export const explainBody = z.object({ ...execution, errorMessage: inputText.optional() });
+export const explainBody = z.object({ ...execution, language: legacyLanguage, errorMessage: inputText.optional() });
 
 // Query values are strings; accept only scalar positive integers before controllers parse them.
 const positiveQuery = (max: number) => z.string().regex(/^[1-9]\d*$/)

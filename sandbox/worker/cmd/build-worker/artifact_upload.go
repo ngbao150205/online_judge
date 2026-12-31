@@ -74,7 +74,7 @@ func parseImmutableBuildConfig(raw []byte) (immutableBuildConfig, error) {
 
 func expectedArtifactRelPath(language string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(language)) {
-	case "cpp":
+	case "cpp", "c":
 		return "solution", nil
 	case "python":
 		return "main.py", nil

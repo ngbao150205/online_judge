@@ -328,6 +328,8 @@ func makeWorkspaceInputResolver() hostagent.BuildInputWithWorkspaceResolver {
 
 func sourceRelativePathForLanguage(language string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(language)) {
+	case "c":
+		return "main.c", nil
 	case "cpp":
 		return "main.cpp", nil
 	case "python":

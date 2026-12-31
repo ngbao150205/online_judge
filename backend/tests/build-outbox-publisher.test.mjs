@@ -373,3 +373,17 @@ test('createSqsBuildCommandSender sends Standard SQS message attributes without 
   });
   await assert.rejects(() => tinySender.send(envelope), BuildCommandPermanentError);
 });
+
+test('SPV2 C outbox accepts exact AMD64 profile and rejects cross-platform/profile', () => {
+  const profile = 'linux-amd64-c-gcc14';
+  const row = makeRow({ parentLanguage: 'c', parentTargetProfile: profile, jobProfile: profile,
+    payload: { ...makeRow().payload, language: 'c', targetPlatform: 'linux/amd64', toolchainProfile: profile } });
+  const result = evaluateOutboxCandidate(row);
+  assert.equal(result.kind, 'publish');
+  assert.equal(result.envelope.language, 'c');
+  assert.equal(result.envelope.toolchainProfile, profile);
+  for (const update of [{ targetPlatform: 'linux/arm64' }, { toolchainProfile: 'linux-amd64-cpp-gcc14' }]) {
+    assert.deepEqual(evaluateOutboxCandidate({ ...row, payload: { ...row.payload, ...update } }),
+      { kind: 'cancel', reason: 'INVALID_OUTBOX_PAYLOAD' });
+  }
+});

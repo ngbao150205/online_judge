@@ -7,6 +7,9 @@ import { requireJudgeQueue, sendJudgeJob } from '../judge-queue.service.js';
 import type { CustomRunInput, ExecutionInput } from '../../types/execution.js';
 
 export async function runCustomInputService(userId: string, input: CustomRunInput) {
+    if (input.language !== 'cpp' && input.language !== 'python') {
+      throw new AppError(400, 'Ngôn ngữ này yêu cầu execution canonical và Idempotency-Key', 'CANONICAL_EXECUTION_REQUIRED');
+    }
     requireJudgeQueue();
     let timeLimit = 2000;
     let memoryLimit = 256;
@@ -46,6 +49,9 @@ export async function runCustomInputService(userId: string, input: CustomRunInpu
 }
 
 export async function runProblemService(userId: string, input: ExecutionInput) {
+    if (input.language !== 'cpp' && input.language !== 'python') {
+      throw new AppError(400, 'Ngôn ngữ này yêu cầu execution canonical và Idempotency-Key', 'CANONICAL_EXECUTION_REQUIRED');
+    }
     const problem = await prisma.problem.findUnique({
         where: { id: input.problemId },
         select: {

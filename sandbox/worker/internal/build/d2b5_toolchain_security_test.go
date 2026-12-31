@@ -164,7 +164,9 @@ func TestD2B5StrategyCrossPairAndUnsupportedLanguages(t *testing.T) {
 	}{
 		{name: "cross_cpp_python_profile", language: "cpp", profile: "linux-amd64-python312"},
 		{name: "cross_python_cpp_profile", language: "python", profile: "linux-amd64-cpp-gcc14"},
-		{name: "unsupported_c", language: "c", profile: "linux-amd64-c-gcc14"},
+		{name: "cross_c_cpp_profile", language: "c", profile: "linux-amd64-cpp-gcc14"},
+		{name: "cross_cpp_c_profile", language: "cpp", profile: "linux-amd64-c-gcc14"},
+		{name: "unsupported_c_arm64", language: "c", profile: "linux-arm64-c-gcc14"},
 		{name: "unsupported_js", language: "js", profile: "linux-amd64-node20"},
 		{name: "unsupported_ts", language: "ts", profile: "linux-amd64-ts"},
 		{name: "unsupported_javascript", language: "javascript", profile: "linux-amd64-node20"},
@@ -210,7 +212,7 @@ func TestD2B5StrategyCrossPairAndUnsupportedLanguages(t *testing.T) {
 
 func TestD2B5PlanIdentityPreservationAndMutationRejection(t *testing.T) {
 	reg, strategies := registryForTest(t, nil)
-	for _, lang := range []string{"cpp", "python"} {
+	for _, lang := range []string{"cpp", "python", "c"} {
 		t.Run(lang, func(t *testing.T) {
 			input, err := ValidateBuildInput(validBackendInput(t, lang))
 			if err != nil {
@@ -324,7 +326,7 @@ func TestD2B5BackendInputRejectsTamperedIdentityAndDigest(t *testing.T) {
 			c.TargetProfile = "evil-cpp-gcc14"
 			r.ClaimedProfile = "evil-cpp-gcc14"
 		}},
-		{name: "language_c_rejected_at_resolution", fn: func(r *BackendBuildInput, c *ImmutableConfiguration) { r.Language = "c"; c.Language = "c" }},
+		{name: "language_c_cpp_profile_rejected_at_resolution", fn: func(r *BackendBuildInput, c *ImmutableConfiguration) { r.Language = "c"; c.Language = "c" }},
 		{name: "language_js_rejected_at_resolution", fn: func(r *BackendBuildInput, c *ImmutableConfiguration) { r.Language = "js"; c.Language = "js" }},
 		{name: "language_ts_rejected_at_resolution", fn: func(r *BackendBuildInput, c *ImmutableConfiguration) { r.Language = "ts"; c.Language = "ts" }},
 	}

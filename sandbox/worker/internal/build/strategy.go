@@ -54,7 +54,7 @@ func NewStrategyRegistry(strategies ...BuildStrategy) (*StrategyRegistry, error)
 }
 
 func NewDefaultStrategyRegistry() (*StrategyRegistry, error) {
-	return NewStrategyRegistry(CppGCC14Strategy{}, Python312Strategy{})
+	return NewStrategyRegistry(CppGCC14Strategy{}, Python312Strategy{}, CGCC14Strategy{})
 }
 
 func (r *StrategyRegistry) Resolve(language, profile string) (BuildStrategy, error) {
@@ -87,6 +87,27 @@ func (CppGCC14Strategy) CreatePlan(profile ToolchainProfile, input Input) (Build
 			{Kind: ArgumentLiteral, Value: "-o"}, {Kind: ArgumentOutput, Value: "solution"},
 		}) || !sameStrings(profile.Artifact.Paths, []string{"solution"}) {
 		return BuildPlan{}, invalidConfiguration("BUILD_CPP_GCC14_PROFILE_INVALID", nil)
+	}
+	return createBuildPlan(profile, input)
+}
+
+type CGCC14Strategy struct{}
+
+func (CGCC14Strategy) Language() string         { return "c" }
+func (CGCC14Strategy) Profile() string          { return "linux-amd64-c-gcc14" }
+func (CGCC14Strategy) ToolchainVersion() string { return "14" }
+
+func (CGCC14Strategy) CreatePlan(profile ToolchainProfile, input Input) (BuildPlan, error) {
+	if profile.Key.Language != "c" || profile.Key.Profile != "linux-amd64-c-gcc14" ||
+		profile.Key.ToolchainVersion != "14" || profile.Key.Platform != "linux/amd64" ||
+		profile.ToolchainIdentity != "GCC 14" || profile.ABIProfile != "gcc-14-linux-amd64" ||
+		profile.Executable != "gcc" || profile.SourceFilename != "main.c" || profile.Artifact.Kind != "EXECUTABLE" ||
+		!sameArguments(profile.Arguments, []ArgumentSpec{
+			{Kind: ArgumentLiteral, Value: "-std=c17"}, {Kind: ArgumentLiteral, Value: "-O2"},
+			{Kind: ArgumentSource},
+			{Kind: ArgumentLiteral, Value: "-o"}, {Kind: ArgumentOutput, Value: "solution"},
+		}) || !sameStrings(profile.Artifact.Paths, []string{"solution"}) {
+		return BuildPlan{}, invalidConfiguration("BUILD_C_GCC14_PROFILE_INVALID", nil)
 	}
 	return createBuildPlan(profile, input)
 }
@@ -221,6 +242,18 @@ func BuiltinToolchainProfiles(cppImageReference, cppDigest, pythonImageReference
 			Environment:      []EnvironmentVariable{{Name: "PATH", Value: "/usr/local/bin:/usr/bin:/bin"}, {Name: "LANG", Value: "C.UTF-8"}},
 			WorkingDirectory: "/workspace", SourceFilename: "main.py",
 			Artifact:                 ArtifactOutputSpec{Kind: "SOURCE", Paths: []string{"main.py"}},
+			SourceRejectionExitCodes: []int{1}, Resources: resources,
+		},
+		{
+			Key:            ToolchainKey{Language: "c", Profile: "linux-amd64-c-gcc14", Platform: "linux/amd64", ToolchainVersion: "14"},
+			ImageReference: cppImageReference, ImageDigest: cppDigest, RuntimeDigest: cppDigest,
+			ToolchainIdentity: "GCC 14", ProfileRevision: "v1", ABIProfile: "gcc-14-linux-amd64", Architecture: "amd64", Executable: "gcc",
+			Arguments: []ArgumentSpec{{Kind: ArgumentLiteral, Value: "-std=c17"}, {Kind: ArgumentLiteral, Value: "-O2"},
+				{Kind: ArgumentSource}, {Kind: ArgumentLiteral, Value: "-o"},
+				{Kind: ArgumentOutput, Value: "solution"}},
+			Environment:      []EnvironmentVariable{{Name: "PATH", Value: "/usr/local/bin:/usr/bin:/bin"}, {Name: "LANG", Value: "C.UTF-8"}},
+			WorkingDirectory: "/workspace", SourceFilename: "main.c",
+			Artifact:                 ArtifactOutputSpec{Kind: "EXECUTABLE", Paths: []string{"solution"}},
 			SourceRejectionExitCodes: []int{1}, Resources: resources,
 		},
 	}

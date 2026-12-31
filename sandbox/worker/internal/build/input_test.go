@@ -18,6 +18,9 @@ func validBackendInput(t *testing.T, language string) BackendBuildInput {
 	if language == "python" {
 		profile, abi = "linux-amd64-python312", "python-3.12-linux-amd64"
 	}
+	if language == "c" {
+		profile = "linux-amd64-c-gcc14"
+	}
 	config := ImmutableConfiguration{
 		SchemaVersion: 1, ExecutionID: "10000000-0000-4000-8000-000000000001",
 		BuildJobID: "20000000-0000-4000-8000-000000000002", BuildAttemptID: "30000000-0000-4000-8000-000000000003",

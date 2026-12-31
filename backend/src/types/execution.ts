@@ -4,7 +4,7 @@ import type { CheckerType } from '@prisma/client';
 //cho noppj bài chính thức và nộp chạy thử
 export interface ExecutionInput {
   problemId: string;
-  language: 'python' | 'cpp';
+  language: 'python' | 'cpp' | 'c';
   sourceCode: string;
 }
 

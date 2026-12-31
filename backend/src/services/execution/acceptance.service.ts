@@ -13,7 +13,7 @@ export type AcceptedExecutionInput = {
   ownerId: string;
   idempotencyKey: string;
   problemId?: string | null;
-  language: 'python' | 'cpp';
+  language: 'python' | 'cpp' | 'c';
   sourceCode: string;
   customInput?: unknown;
 };
@@ -81,7 +81,7 @@ function validateInput(input: AcceptedExecutionInput) {
   if (!['PLAYGROUND', 'PROBLEM_TRIAL', 'PROBLEM_SUBMIT'].includes(input.type)) {
     throw new AppError(400, 'Loại thực thi không hợp lệ', 'INVALID_EXECUTION_TYPE');
   }
-  if (!['python', 'cpp'].includes(input.language)) throw new AppError(400, 'Ngôn ngữ không được hỗ trợ', 'INVALID_LANGUAGE');
+  if (!['python', 'cpp', 'c'].includes(input.language)) throw new AppError(400, 'Ngôn ngữ không được hỗ trợ', 'INVALID_LANGUAGE');
   if (!input.sourceCode.trim()) throw new AppError(400, 'Mã nguồn không được để trống', 'INVALID_SOURCE');
   if (Buffer.byteLength(input.sourceCode, 'utf8') > 65536) throw new AppError(413, 'Mã nguồn vượt giới hạn 64 KiB', 'SOURCE_TOO_LARGE');
   if (!input.idempotencyKey || Buffer.byteLength(input.idempotencyKey, 'utf8') > 200 || /[^\x21-\x7e]/.test(input.idempotencyKey)) {
@@ -95,7 +95,7 @@ function validateInput(input: AcceptedExecutionInput) {
 
 export function selectedImageDigest(input: Pick<AcceptedExecutionInput, 'language'>, settings: Pick<AcceptanceSettings, 'cppImageDigest' | 'pythonImageDigest'>) {
   let value: string | undefined;
-  if (input.language === 'cpp') value = settings.cppImageDigest;
+  if (input.language === 'cpp' || input.language === 'c') value = settings.cppImageDigest;
   else if (input.language === 'python') value = settings.pythonImageDigest;
   else throw new AppError(400, 'Ngôn ngữ execution chưa được hỗ trợ', 'EXECUTION_LANGUAGE_UNSUPPORTED');
   if (!value || !/^sha256:[a-f0-9]{64}$/.test(value)) {
@@ -105,6 +105,9 @@ export function selectedImageDigest(input: Pick<AcceptedExecutionInput, 'languag
 }
 
 export function resolveLanguageProfiles(language: string, targetArch: 'amd64' | 'arm64') {
+  if (language === 'c' && targetArch === 'amd64') {
+    return { imageProfile: 'linux-amd64-c-gcc14', abiProfile: 'gcc-14-linux-amd64' };
+  }
   if (language === 'cpp') {
     return { imageProfile: `linux-${targetArch}-cpp-gcc14`, abiProfile: `gcc-14-linux-${targetArch}` };
   }
@@ -296,6 +299,7 @@ export async function acceptExecutionRequest(
   const toolchainDigest = selectedImageDigest(input, settings);
   const targetPlatform = resolveTargetPlatform(settings);
   const targetArch = targetPlatform === 'linux/arm64' ? 'arm64' : 'amd64';
+  const { imageProfile, abiProfile } = resolveLanguageProfiles(input.language, targetArch);
   return withExecutionTransaction(client, async tx => {
     const executionId = randomUUID();
     const receipt = await acceptRequestReceipt(tx, {
@@ -327,7 +331,6 @@ export async function acceptExecutionRequest(
     }))), 'utf8');
     if (snapshotBytes > settings.maxSnapshotBytes) throw new AppError(413, 'Snapshot testcase vượt giới hạn dung lượng', 'SNAPSHOT_TOO_LARGE');
 
-    const { imageProfile, abiProfile } = resolveLanguageProfiles(input.language, targetArch);
     const timeLimitMs = problem?.timeLimit ?? 2000;
     const memoryLimitMiB = problem?.memoryLimit ?? 256;
     const acceptedAt = new Date();

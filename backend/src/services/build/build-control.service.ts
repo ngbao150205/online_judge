@@ -210,6 +210,9 @@ function resourceObject(value: unknown): Record<string, unknown> {
 }
 
 export function requiredBuildCapability(language: string, profile: string): string {
+  if (language === 'c' && profile === 'linux-amd64-c-gcc14') {
+    return 'c.gcc14';
+  }
   if (language === 'cpp' && (profile === 'linux-amd64-cpp-gcc14' || profile === 'linux-arm64-cpp-gcc14')) {
     return 'cpp.gcc14';
   }
@@ -591,7 +594,7 @@ export async function fetchBuildInput(raw: unknown, call: Parameters<typeof auth
       const { parent, job, attempt } = await validateLockedBuildLease(tx, settings, rows, {
         workerId: conn.workerId, workerBootId: conn.bootId, generation, leaseId, token: request.leaseToken,
       });
-      if (job.profile !== parent.targetProfile || parent.language !== 'cpp' && parent.language !== 'python') {
+      if (job.profile !== parent.targetProfile || !['cpp', 'python', 'c'].includes(parent.language)) {
         fail(status.FAILED_PRECONDITION, 'BUILD_SNAPSHOT_INCONSISTENT');
       }
       const artifactRows = await tx.$queryRaw<Array<{
@@ -604,6 +607,9 @@ export async function fetchBuildInput(raw: unknown, call: Parameters<typeof auth
       `);
       const artifact = artifactRows[0];
       if (!artifact || artifact.language !== parent.language) fail(status.FAILED_PRECONDITION, 'BUILD_ARTIFACT_SNAPSHOT_MISSING');
+      if (parent.language === 'c' && (parent.targetProfile !== 'linux-amd64-c-gcc14' || artifact.platform !== 'linux/amd64' || artifact.abiProfile !== 'gcc-14-linux-amd64')) {
+        fail(status.FAILED_PRECONDITION, 'BUILD_SNAPSHOT_INCONSISTENT');
+      }
       const sourceBytes = Buffer.from(parent.sourceCode, 'utf8');
       if (sourceBytes.length > settings.maxSourceBytes || sourceBytes.length + 4096 > MAX_GRPC_MESSAGE_BYTES) {
         fail(status.RESOURCE_EXHAUSTED, 'BUILD_INPUT_TOO_LARGE');

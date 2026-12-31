@@ -338,11 +338,14 @@ func parseAndValidateBuildCommand(body string, attrs map[string]types.MessageAtt
 		return buildCommandEnvelope{}, errors.New("INVALID_SOURCE_DIGEST")
 	}
 	env.SourceDigest = strings.ToLower(env.SourceDigest)
-	if env.Language != "cpp" && env.Language != "python" {
+	if env.Language != "cpp" && env.Language != "python" && env.Language != "c" {
 		return buildCommandEnvelope{}, errors.New("UNSUPPORTED_LANGUAGE")
 	}
 	if env.TargetPlatform != "linux/amd64" && env.TargetPlatform != "linux/arm64" {
 		return buildCommandEnvelope{}, errors.New("UNSUPPORTED_TARGET_PLATFORM")
+	}
+	if env.Language == "c" && (env.TargetPlatform != "linux/amd64" || env.ToolchainProfile != "linux-amd64-c-gcc14") {
+		return buildCommandEnvelope{}, errors.New("UNSUPPORTED_TOOLCHAIN_PROFILE")
 	}
 	if strings.TrimSpace(env.ToolchainProfile) == "" {
 		return buildCommandEnvelope{}, errors.New("MISSING_TOOLCHAIN_PROFILE")

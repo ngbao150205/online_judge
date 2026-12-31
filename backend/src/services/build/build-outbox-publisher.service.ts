@@ -108,7 +108,7 @@ const buildRequestedPayloadSchema = z.object({
   fencingGeneration: z.string().regex(POSITIVE_INT_STR_RE),
   sourceRef: z.string().min(1).max(256).regex(NO_CTRL_RE),
   sourceDigest: z.string().regex(SHA256_HEX_RE),
-  language: z.enum(['cpp', 'python']),
+  language: z.enum(['cpp', 'python', 'c']),
   targetPlatform: z.enum(['linux/amd64', 'linux/arm64']),
   toolchainProfile: z.string().min(1).max(128).regex(NO_CTRL_RE),
   limits: z.record(z.string(), z.unknown()),
@@ -156,6 +156,9 @@ export function evaluateOutboxCandidate(
   }
 
   const payload = parsed.data;
+  if (payload.language === 'c' && (payload.targetPlatform !== 'linux/amd64' || payload.toolchainProfile !== 'linux-amd64-c-gcc14')) {
+    return { kind: 'cancel', reason: 'INVALID_OUTBOX_PAYLOAD' };
+  }
   const executionId = payload.executionId.toLowerCase();
   const buildJobId = payload.buildJobId.toLowerCase();
   const buildAttemptId = payload.buildAttemptId.toLowerCase();

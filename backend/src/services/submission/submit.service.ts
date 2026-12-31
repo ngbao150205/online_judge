@@ -8,6 +8,9 @@ import { env } from '../../config/env.js';
 import type { ExecutionInput } from '../../types/execution.js';
 
 export async function submitCodeService(userId: string, input: ExecutionInput) {
+  if (input.language !== 'cpp' && input.language !== 'python') {
+    throw new AppError(400, 'Ngôn ngữ này yêu cầu execution canonical và Idempotency-Key', 'CANONICAL_EXECUTION_REQUIRED');
+  }
   requireJudgeQueue(); // kiểm tra điều kiện sử dụng jugde queue
   return prisma.$transaction(async tx => {
     // Serialize with testcase version changes so results and outbox share one snapshot.
