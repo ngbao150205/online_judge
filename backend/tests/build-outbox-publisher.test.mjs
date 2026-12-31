@@ -387,3 +387,17 @@ test('SPV2 C outbox accepts exact AMD64 profile and rejects cross-platform/profi
       { kind: 'cancel', reason: 'INVALID_OUTBOX_PAYLOAD' });
   }
 });
+
+test('SPV2 registry rejects outbox platform/profile mismatch and pending Node languages', () => {
+  const valid = makeRow();
+  assert.equal(evaluateOutboxCandidate(valid).kind, 'publish');
+  for (const payload of [
+    { ...valid.payload, targetPlatform: 'linux/amd64' },
+    { ...valid.payload, toolchainProfile: 'linux-arm64-python312' },
+    { ...valid.payload, language: 'javascript', targetPlatform: 'linux/amd64', toolchainProfile: 'linux-amd64-node24-js' },
+    { ...valid.payload, language: 'typescript', targetPlatform: 'linux/amd64', toolchainProfile: 'linux-amd64-node24-ts59' },
+  ]) {
+    assert.deepEqual(evaluateOutboxCandidate({ ...valid, payload }),
+      { kind: 'cancel', reason: 'INVALID_OUTBOX_PAYLOAD' });
+  }
+});

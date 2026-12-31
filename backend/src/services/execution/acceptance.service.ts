@@ -4,6 +4,7 @@ import type { PrismaClient, RequestType } from '@prisma/client';
 import prisma from '../../config/db.js';
 import { env } from '../../config/env.js';
 import { AppError } from '../../errors/app-error.js';
+import { findActiveBuildProfile, isActiveBuildLanguage } from '../build/language-profile-registry.js';
 import { acceptRequestReceipt, enqueueExecutionOutbox, findRequestReceipt, withExecutionTransaction } from '../../persistence/execution-persistence.js';
 
 const MAX_EXECUTION_SNAPSHOT_TESTCASES = 1000;
@@ -28,6 +29,7 @@ export type AcceptanceSettings = {
   submissionTimeoutSeconds: number;
   cppImageDigest?: string;
   pythonImageDigest?: string;
+  nodeImageDigest?: string;
   buildMaxAttempts: number;
   targetPlatform?: 'linux/amd64' | 'linux/arm64';
 };
@@ -60,6 +62,7 @@ const defaultSettings = (
   submissionTimeoutSeconds: env.SUBMISSION_TIMEOUT_SECONDS,
   cppImageDigest: env.EXECUTION_CPP_IMAGE_DIGEST,
   pythonImageDigest: env.EXECUTION_PYTHON_IMAGE_DIGEST,
+  nodeImageDigest: env.EXECUTION_NODE_IMAGE_DIGEST,
   buildMaxAttempts: env.EXECUTION_BUILD_MAX_ATTEMPTS,
   targetPlatform: env.EXECUTION_TARGET_PLATFORM,
 });
@@ -81,7 +84,7 @@ function validateInput(input: AcceptedExecutionInput) {
   if (!['PLAYGROUND', 'PROBLEM_TRIAL', 'PROBLEM_SUBMIT'].includes(input.type)) {
     throw new AppError(400, 'Loại thực thi không hợp lệ', 'INVALID_EXECUTION_TYPE');
   }
-  if (!['python', 'cpp', 'c'].includes(input.language)) throw new AppError(400, 'Ngôn ngữ không được hỗ trợ', 'INVALID_LANGUAGE');
+  if (!isActiveBuildLanguage(input.language)) throw new AppError(400, 'Ngôn ngữ không được hỗ trợ', 'INVALID_LANGUAGE');
   if (!input.sourceCode.trim()) throw new AppError(400, 'Mã nguồn không được để trống', 'INVALID_SOURCE');
   if (Buffer.byteLength(input.sourceCode, 'utf8') > 65536) throw new AppError(413, 'Mã nguồn vượt giới hạn 64 KiB', 'SOURCE_TOO_LARGE');
   if (!input.idempotencyKey || Buffer.byteLength(input.idempotencyKey, 'utf8') > 200 || /[^\x21-\x7e]/.test(input.idempotencyKey)) {
@@ -93,11 +96,10 @@ function validateInput(input: AcceptedExecutionInput) {
   if (input.type !== 'PLAYGROUND' && !input.problemId) throw new AppError(400, 'Thiếu problemId', 'INVALID_PROBLEM');
 }
 
-export function selectedImageDigest(input: Pick<AcceptedExecutionInput, 'language'>, settings: Pick<AcceptanceSettings, 'cppImageDigest' | 'pythonImageDigest'>) {
-  let value: string | undefined;
-  if (input.language === 'cpp' || input.language === 'c') value = settings.cppImageDigest;
-  else if (input.language === 'python') value = settings.pythonImageDigest;
-  else throw new AppError(400, 'Ngôn ngữ execution chưa được hỗ trợ', 'EXECUTION_LANGUAGE_UNSUPPORTED');
+export function selectedImageDigest(input: Pick<AcceptedExecutionInput, 'language'>, settings: Pick<AcceptanceSettings, 'cppImageDigest' | 'pythonImageDigest' | 'nodeImageDigest'>) {
+  const profile = findActiveBuildProfile(input.language, 'linux/amd64');
+  if (!profile) throw new AppError(400, 'Ngôn ngữ execution chưa được hỗ trợ', 'EXECUTION_LANGUAGE_UNSUPPORTED');
+  const value = settings[profile.digestSetting];
   if (!value || !/^sha256:[a-f0-9]{64}$/.test(value)) {
     throw new AppError(503, 'Toolchain của execution chưa được pin bằng image digest', 'EXECUTION_TOOLCHAIN_NOT_CONFIGURED');
   }
@@ -105,16 +107,9 @@ export function selectedImageDigest(input: Pick<AcceptedExecutionInput, 'languag
 }
 
 export function resolveLanguageProfiles(language: string, targetArch: 'amd64' | 'arm64') {
-  if (language === 'c' && targetArch === 'amd64') {
-    return { imageProfile: 'linux-amd64-c-gcc14', abiProfile: 'gcc-14-linux-amd64' };
-  }
-  if (language === 'cpp') {
-    return { imageProfile: `linux-${targetArch}-cpp-gcc14`, abiProfile: `gcc-14-linux-${targetArch}` };
-  }
-  if (language === 'python') {
-    return { imageProfile: `linux-${targetArch}-python312`, abiProfile: `python-3.12-linux-${targetArch}` };
-  }
-  throw new AppError(400, 'Ngôn ngữ execution chưa được hỗ trợ', 'EXECUTION_LANGUAGE_UNSUPPORTED');
+  const profile = findActiveBuildProfile(language, `linux/${targetArch}`);
+  if (!profile) throw new AppError(400, 'Ngôn ngữ execution chưa được hỗ trợ', 'EXECUTION_LANGUAGE_UNSUPPORTED');
+  return { imageProfile: profile.imageProfile, abiProfile: profile.abiProfile };
 }
 
 function resolveTargetPlatform(settings: AcceptanceSettings): 'linux/amd64' | 'linux/arm64' {

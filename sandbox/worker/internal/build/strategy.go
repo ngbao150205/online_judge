@@ -54,7 +54,7 @@ func NewStrategyRegistry(strategies ...BuildStrategy) (*StrategyRegistry, error)
 }
 
 func NewDefaultStrategyRegistry() (*StrategyRegistry, error) {
-	return NewStrategyRegistry(CppGCC14Strategy{}, Python312Strategy{}, CGCC14Strategy{})
+	return NewStrategyRegistry(CppGCC14Strategy{}, Python312Strategy{}, CGCC14Strategy{}, JavaScriptNode24Strategy{}, TypeScript59Strategy{})
 }
 
 func (r *StrategyRegistry) Resolve(language, profile string) (BuildStrategy, error) {

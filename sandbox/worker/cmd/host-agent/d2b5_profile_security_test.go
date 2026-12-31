@@ -12,7 +12,7 @@ func TestD2B5SourceRelativePathForLanguageFailClosed(t *testing.T) {
 	if got, err := sourceRelativePathForLanguage("c"); err != nil || got != "main.c" {
 		t.Fatalf("c: got (%q, %v); want (main.c, nil)", got, err)
 	}
-	for _, lang := range []string{"js", "ts", "javascript", "typescript", "", "../cpp", "cpp/main.cpp"} {
+	for _, lang := range []string{"js", "ts", "JavaScript", "TypeScript", " javascript ", "", "../cpp", "cpp/main.cpp"} {
 		if got, err := sourceRelativePathForLanguage(lang); err == nil {
 			t.Fatalf("language %q: got %q; want fail-closed error", lang, got)
 		}

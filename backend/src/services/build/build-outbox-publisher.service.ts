@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { PrismaClient } from '@prisma/client';
 import { z } from 'zod';
+import { findActiveBuildProfile } from './language-profile-registry.js';
 import {
   BuildCommandPermanentError,
   MAX_BUILD_COMMAND_BYTES,
@@ -156,7 +157,8 @@ export function evaluateOutboxCandidate(
   }
 
   const payload = parsed.data;
-  if (payload.language === 'c' && (payload.targetPlatform !== 'linux/amd64' || payload.toolchainProfile !== 'linux-amd64-c-gcc14')) {
+  const profile = findActiveBuildProfile(payload.language, payload.targetPlatform);
+  if (!profile || profile.imageProfile !== payload.toolchainProfile) {
     return { kind: 'cancel', reason: 'INVALID_OUTBOX_PAYLOAD' };
   }
   const executionId = payload.executionId.toLowerCase();

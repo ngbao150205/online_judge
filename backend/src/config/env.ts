@@ -67,6 +67,7 @@ const environmentSchema = z.object({
   EXECUTION_POLICY_VERSION: z.string().trim().min(1).max(64).default('be-2.2-v1'),
   EXECUTION_CPP_IMAGE_DIGEST: optionalText,
   EXECUTION_PYTHON_IMAGE_DIGEST: optionalText,
+  EXECUTION_NODE_IMAGE_DIGEST: optionalText,
   EXECUTION_TARGET_PLATFORM: z.enum(['linux/amd64', 'linux/arm64']).default('linux/amd64'),
   SQS_QUEUE_URL: optionalUrl, RESULT_QUEUE_URL: optionalUrl,
   SQS_ENDPOINT_URL: optionalUrl,
@@ -161,7 +162,7 @@ export function readEnvironment(input: NodeJS.ProcessEnv = process.env) {
       throw new Error('Cấu hình môi trường không hợp lệ: HOST_AGENT_PERMIT_V2_ACTIVE_KEY_ID, HOST_AGENT_PERMIT_V2_MAX_TTL_SECONDS');
     }
   }
-  for (const key of ['EXECUTION_CPP_IMAGE_DIGEST', 'EXECUTION_PYTHON_IMAGE_DIGEST'] as const) {
+  for (const key of ['EXECUTION_CPP_IMAGE_DIGEST', 'EXECUTION_PYTHON_IMAGE_DIGEST', 'EXECUTION_NODE_IMAGE_DIGEST'] as const) {
     const digest = parsed.data[key];
     if (digest !== undefined && !/^sha256:[a-f0-9]{64}$/.test(digest)) {
       throw new Error(`Cấu hình môi trường không hợp lệ: ${key}`);

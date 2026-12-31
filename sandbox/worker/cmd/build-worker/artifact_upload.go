@@ -16,6 +16,7 @@ import (
 	"time"
 
 	workerv1 "kltn-worker/gen/judge/worker/v1"
+	"kltn-worker/internal/build"
 )
 
 const defaultMaxArtifactBytes int64 = 64 * 1024 * 1024
@@ -44,6 +45,7 @@ type immutableBuildConfig struct {
 
 type artifactManifest struct {
 	SchemaVersion     int    `json:"schemaVersion"`
+	ArtifactType      string `json:"artifact_type"`
 	ExecutionID       string `json:"executionId"`
 	BuildJobID        string `json:"buildJobId"`
 	BuildAttemptID    string `json:"buildAttemptId"`
@@ -73,6 +75,9 @@ func parseImmutableBuildConfig(raw []byte) (immutableBuildConfig, error) {
 }
 
 func expectedArtifactRelPath(language string) (string, error) {
+	if contract, ok := build.NodeContractForLanguage(language); ok {
+		return contract.ArtifactPath, nil
+	}
 	switch strings.ToLower(strings.TrimSpace(language)) {
 	case "cpp", "c":
 		return "solution", nil
@@ -81,6 +86,34 @@ func expectedArtifactRelPath(language string) (string, error) {
 	default:
 		return "", fmt.Errorf("unsupported build language %q for artifact path", language)
 	}
+}
+
+// Artifact type comes from the immutable language/profile, not from a file extension.
+func expectedArtifactType(cfg immutableBuildConfig) (string, error) {
+	if contract, ok := build.NodeContractForLanguage(cfg.Language); ok {
+		if cfg.TargetProfile == contract.Profile && cfg.Artifact.Platform == "linux/amd64" && cfg.Artifact.ABIProfile == "node-24-linux-amd64" {
+			return "node_bundle", nil
+		}
+		return "", errors.New("Node artifact identity mismatch")
+	}
+	arch := strings.TrimPrefix(cfg.Artifact.Platform, "linux/")
+	if cfg.Artifact.Platform != "linux/amd64" && cfg.Artifact.Platform != "linux/arm64" {
+		return "", errors.New("unsupported artifact platform")
+	}
+	switch cfg.Language {
+	case "c", "cpp":
+		if cfg.Language == "c" && arch != "amd64" {
+			break
+		}
+		if cfg.TargetProfile == "linux-"+arch+"-"+cfg.Language+"-gcc14" && cfg.Artifact.ABIProfile == "gcc-14-linux-"+arch {
+			return "elf_binary", nil
+		}
+	case "python":
+		if cfg.TargetProfile == "linux-"+arch+"-python312" && cfg.Artifact.ABIProfile == "python-3.12-linux-"+arch {
+			return "python_bundle", nil
+		}
+	}
+	return "", errors.New("unsupported artifact language/profile/ABI")
 }
 
 func openSafeArtifactFile(workspaceDir, relPath string, maxBytes int64) (*os.File, int64, []byte, error) {
@@ -200,6 +233,13 @@ func uploadArtifactAndManifest(
 	if target.GetObjectKey() != cfg.Artifact.ObjectKey || target.GetManifestKey() != cfg.Artifact.ManifestKey {
 		return nil, 0, errors.New("artifact upload target keys mismatch immutable_config")
 	}
+	if !build.ValidateNodeWorkerIdentity(cfg.Language, cfg.TargetProfile, cfg.Artifact.Platform) {
+		return nil, 0, errors.New("Node artifact identity mismatch")
+	}
+	artifactType, err := expectedArtifactType(cfg)
+	if err != nil {
+		return nil, 0, err
+	}
 	relPath, err := expectedArtifactRelPath(cfg.Language)
 	if err != nil {
 		return nil, 0, err
@@ -215,7 +255,8 @@ func uploadArtifactAndManifest(
 	defer f.Close()
 
 	manifest := artifactManifest{
-		SchemaVersion:     1,
+		SchemaVersion:     2,
+		ArtifactType:      artifactType,
 		ExecutionID:       cfg.ExecutionID,
 		BuildJobID:        cfg.BuildJobID,
 		BuildAttemptID:    cfg.BuildAttemptID,

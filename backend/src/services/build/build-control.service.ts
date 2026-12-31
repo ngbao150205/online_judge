@@ -5,6 +5,7 @@ import { status } from '@grpc/grpc-js';
 import prisma from '../../config/db.js';
 import { authenticatedCertificate, canonicalWorkerUri, certificateFingerprint, certificateWorkerUri } from '../../grpc/worker-auth.js';
 import type { ArtifactStorageService } from './artifact-storage.service.js';
+import { findActiveBuildProfileByName, isActiveBuildLanguage } from './language-profile-registry.js';
 import type { ConnectionMetadata } from '../../grpc/worker-types.js';
 import {
   assertCurrentBuildAttempt,
@@ -210,15 +211,8 @@ function resourceObject(value: unknown): Record<string, unknown> {
 }
 
 export function requiredBuildCapability(language: string, profile: string): string {
-  if (language === 'c' && profile === 'linux-amd64-c-gcc14') {
-    return 'c.gcc14';
-  }
-  if (language === 'cpp' && (profile === 'linux-amd64-cpp-gcc14' || profile === 'linux-arm64-cpp-gcc14')) {
-    return 'cpp.gcc14';
-  }
-  if (language === 'python' && (profile === 'linux-amd64-python312' || profile === 'linux-arm64-python312')) {
-    return 'python.3.12';
-  }
+  const registered = findActiveBuildProfileByName(language, profile);
+  if (registered) return registered.capability;
   return fail(status.FAILED_PRECONDITION, 'BUILD_TOOLCHAIN_PROFILE_UNSUPPORTED');
 }
 
@@ -594,7 +588,7 @@ export async function fetchBuildInput(raw: unknown, call: Parameters<typeof auth
       const { parent, job, attempt } = await validateLockedBuildLease(tx, settings, rows, {
         workerId: conn.workerId, workerBootId: conn.bootId, generation, leaseId, token: request.leaseToken,
       });
-      if (job.profile !== parent.targetProfile || !['cpp', 'python', 'c'].includes(parent.language)) {
+      if (job.profile !== parent.targetProfile || !isActiveBuildLanguage(parent.language)) {
         fail(status.FAILED_PRECONDITION, 'BUILD_SNAPSHOT_INCONSISTENT');
       }
       const artifactRows = await tx.$queryRaw<Array<{

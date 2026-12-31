@@ -9,6 +9,8 @@ import {
   S3Client,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { findRegisteredBuildProfile } from './language-profile-registry.js';
+import type { RegisteredBuildProfile } from './language-profile-registry.js';
 
 export type ArtifactStorageConfig = {
   enabled: boolean;
@@ -25,8 +27,11 @@ export type ArtifactStorageConfig = {
   conditionalWrite: boolean;
 };
 
+export type ArtifactType = RegisteredBuildProfile['artifactType'];
+
 export type ArtifactManifest = {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
+  artifact_type?: ArtifactType;
   executionId: string;
   buildJobId: string;
   buildAttemptId: string;
@@ -201,11 +206,18 @@ function parseArtifactManifest(raw: Buffer): ArtifactManifest | null {
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const obj = parsed as Record<string, unknown>;
-  if (obj.schemaVersion !== 1) return null;
+  const schemaVersion = obj.schemaVersion;
+  if (schemaVersion !== 1 && schemaVersion !== 2) return null;
+  const rawType = obj.artifact_type;
+  const artifactType = rawType === 'elf_binary' || rawType === 'python_bundle' || rawType === 'node_bundle' ? rawType : undefined;
+  if (schemaVersion === 1 && Object.hasOwn(obj, 'artifact_type')) return null;
+  if (schemaVersion === 2 && !artifactType) return null;
 
   const str = (key: string): string | null => {
     const val = obj[key];
-    return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null;
+    if (typeof val !== 'string' || val.trim().length === 0) return null;
+    if (schemaVersion === 2 && val !== val.trim()) return null;
+    return val.trim();
   };
   const int = (key: string, min: number): number | null => {
     const val = obj[key];
@@ -250,9 +262,12 @@ function parseArtifactManifest(raw: Buffer): ArtifactManifest | null {
 
   const checksumSha256 = checksumRaw.toLowerCase();
   if (!HEX_SHA256_RE.test(checksumSha256)) return null;
+  if (schemaVersion === 2 && (checksumRaw !== checksumSha256 ||
+      !/^sha256:[a-f0-9]{64}$/.test(toolchainDigest) || !/^sha256:[a-f0-9]{64}$/.test(runtimeDigest))) return null;
 
   return {
-    schemaVersion: 1,
+    schemaVersion,
+    ...(artifactType ? { artifact_type: artifactType } : {}),
     executionId,
     buildJobId,
     buildAttemptId,
@@ -381,6 +396,14 @@ export class ArtifactStorageService {
         code: 'ARTIFACT_METADATA_MISMATCH',
         detail: 'Manifest identity or toolchain metadata does not match Backend record',
       };
+    }
+
+    // Resolve the expected type from Backend-owned identity, never from the upload.
+    // v1 is a compatibility path only for already-supported non-Node languages.
+    const profile = findRegisteredBuildProfile(expected.language, expected.platform);
+    if (!profile || (manifest.schemaVersion === 1 && (profile.artifactType === 'node_bundle' || !profile.enabled)) ||
+        (manifest.schemaVersion === 2 && (manifest.artifact_type !== profile.artifactType || expected.abiProfile !== profile.abiProfile))) {
+      return { ok: false, code: 'ARTIFACT_METADATA_MISMATCH', detail: 'Artifact manifest type or version does not match trusted language profile' };
     }
 
     if (expected.expectedCompletionEventId && manifest.completionEventId !== expected.expectedCompletionEventId) {

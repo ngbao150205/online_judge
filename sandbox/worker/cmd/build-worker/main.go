@@ -170,6 +170,13 @@ func validateConfig(cfg config) error {
 	if cfg.workspaceQuotaBytes <= 0 {
 		return errors.New("--workspace-quota-bytes must be greater than 0")
 	}
+	if contract, ok := build.NodeContractForProfile(cfg.profile); ok {
+		if cfg.capability != contract.Capability || cfg.workspaceQuotaBytes > build.NodeBuildMaxWorkspaceBytes {
+			return errors.New("Node worker requires exact capability and workspace quota <= 96 MiB")
+		}
+	} else if cfg.capability == "javascript.node24" || cfg.capability == "typescript.tsc59" {
+		return errors.New("Node capability requires exact Node profile")
+	}
 	if err := validateSQSConfig(cfg); err != nil {
 		return err
 	}
@@ -276,6 +283,9 @@ func newUUIDv4() (string, error) {
 }
 
 func sourceRelativePathForLanguage(language string) (string, error) {
+	if contract, ok := build.NodeContractForLanguage(language); ok {
+		return contract.SourcePath, nil
+	}
 	switch strings.ToLower(strings.TrimSpace(language)) {
 	case "c":
 		return "main.c", nil
@@ -401,6 +411,12 @@ func executeAttempt(
 		return attemptOutcome{}, fmt.Errorf("validate backend build input: %w", err)
 	}
 
+	if !build.ValidateNodeWorkerIdentity(validatedInput.Language, validatedInput.Profile, validatedInput.Artifact.Platform) {
+		return attemptOutcome{}, errors.New("Node immutable build identity mismatch")
+	}
+	if _, isNode := build.NodeContractForLanguage(validatedInput.Language); isNode && (hostAgent == nil || workspaceQuotaBytes <= 0 || workspaceQuotaBytes > build.NodeBuildMaxWorkspaceBytes) {
+		return attemptOutcome{}, errors.New("Node build requires Host Agent and bounded workspace quota")
+	}
 	if hostAgent != nil {
 		identity := backendInput.ClaimedAttempt
 		srcRelPath, err := sourceRelativePathForLanguage(validatedInput.Language)

@@ -30,6 +30,7 @@ func main() {
 		runtimeClass         = flag.String("runtime", "", "containerd runtime name (optional)")
 		cppImageReference    = flag.String("cpp-image-reference", "", "Pinned GCC 14 OCI image reference ending in @sha256:<digest>")
 		pythonImageReference = flag.String("python-image-reference", "", "Pinned Python 3.12 OCI image reference ending in @sha256:<digest>")
+		nodeImageReference   = flag.String("node-image-reference", "", "Optional pinned Node 24 / TypeScript 5.9.3 AMD64 toolchain image")
 		workspaceRoot        = flag.String("workspace-root", "/var/lib/judge/workspaces", "Trusted workspace root directory (used when Btrfs flags are unset)")
 		workerScratchPrefix  = flag.String("worker-scratch-prefix", "", "Worker-visible workspace prefix returned in AcquireWorkspace")
 		workspaceGID         = flag.Int("workspace-gid", 0, "Numeric GID (e.g. judge-build) for chmod 02770 staging access; 0 keeps 0700 (incompatible with Btrfs flags)")
@@ -141,6 +142,11 @@ func main() {
 	profiles := build.BuiltinToolchainProfiles(
 		cppImage, cppDigest, pythonImage, pythonDigest, resourcePolicy,
 	)
+	nodeProfiles, err := configuredNodeProfiles(*nodeImageReference, resourcePolicy)
+	if err != nil {
+		log.Fatalf("invalid --node-image-reference: %v", err)
+	}
+	profiles = append(profiles, nodeProfiles...)
 	runner, err := hostagent.NewBuildRunner(ctx, hostagent.BuildRunnerConfig{
 		SocketPath: *containerdSock, Namespace: *namespace, Snapshotter: *snapshotter,
 		RuntimeClass: *runtimeClass, WorkspaceRoot: cleanWorkspaceRoot,
@@ -317,6 +323,9 @@ func makeWorkspaceInputResolver() hostagent.BuildInputWithWorkspaceResolver {
 		if validated.Artifact.Platform != "linux/amd64" {
 			return build.Input{}, fmt.Errorf("%w: target platform must be linux/amd64", hostagent.ErrProtocolRequest)
 		}
+		if !build.ValidateNodeWorkerIdentity(validated.Language, validated.Profile, validated.Artifact.Platform) {
+			return build.Input{}, fmt.Errorf("%w: Node language/profile mismatch", hostagent.ErrProtocolRequest)
+		}
 		requestDeadline, err := time.Parse(time.RFC3339Nano, req.Deadline)
 		if err != nil || !requestDeadline.Equal(validated.DeadlineAt) {
 			return build.Input{}, fmt.Errorf("%w: request deadline differs from immutable configuration", hostagent.ErrProtocolRequest)
@@ -326,7 +335,22 @@ func makeWorkspaceInputResolver() hostagent.BuildInputWithWorkspaceResolver {
 	}
 }
 
+func configuredNodeProfiles(image string, resources build.ResourcePolicy) ([]build.ToolchainProfile, error) {
+	image = strings.TrimSpace(image)
+	if image == "" {
+		return nil, nil
+	}
+	digest, err := build.PinnedImageDigest(image)
+	if err != nil {
+		return nil, err
+	}
+	return build.NodeToolchainProfiles(image, digest, resources), nil
+}
+
 func sourceRelativePathForLanguage(language string) (string, error) {
+	if contract, ok := build.NodeContractForLanguage(language); ok {
+		return contract.SourcePath, nil
+	}
 	switch strings.ToLower(strings.TrimSpace(language)) {
 	case "c":
 		return "main.c", nil

@@ -21,6 +21,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"google.golang.org/grpc/status"
 	workerv1 "kltn-worker/gen/judge/worker/v1"
+	"kltn-worker/internal/build"
 )
 
 const (
@@ -338,13 +339,17 @@ func parseAndValidateBuildCommand(body string, attrs map[string]types.MessageAtt
 		return buildCommandEnvelope{}, errors.New("INVALID_SOURCE_DIGEST")
 	}
 	env.SourceDigest = strings.ToLower(env.SourceDigest)
-	if env.Language != "cpp" && env.Language != "python" && env.Language != "c" {
+	_, nodeLanguage := build.NodeContractForLanguage(env.Language)
+	if env.Language != "cpp" && env.Language != "python" && env.Language != "c" && !nodeLanguage {
 		return buildCommandEnvelope{}, errors.New("UNSUPPORTED_LANGUAGE")
 	}
 	if env.TargetPlatform != "linux/amd64" && env.TargetPlatform != "linux/arm64" {
 		return buildCommandEnvelope{}, errors.New("UNSUPPORTED_TARGET_PLATFORM")
 	}
 	if env.Language == "c" && (env.TargetPlatform != "linux/amd64" || env.ToolchainProfile != "linux-amd64-c-gcc14") {
+		return buildCommandEnvelope{}, errors.New("UNSUPPORTED_TOOLCHAIN_PROFILE")
+	}
+	if !build.ValidateNodeWorkerIdentity(env.Language, env.ToolchainProfile, env.TargetPlatform) {
 		return buildCommandEnvelope{}, errors.New("UNSUPPORTED_TOOLCHAIN_PROFILE")
 	}
 	if strings.TrimSpace(env.ToolchainProfile) == "" {
