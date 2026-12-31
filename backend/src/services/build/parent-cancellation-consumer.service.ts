@@ -2,6 +2,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { PrismaClient } from '@prisma/client';
 import { enqueueCancelBuildCommand } from './build-dispatcher.service.js';
+import {
+  recordBuildSlotCleanupFailure,
+  recordBuildSlotsReleased,
+} from '../../monitoring/metrics.js';
 
 type DbLike = Pick<PrismaClient, '$queryRaw' | '$transaction'>;
 
@@ -456,8 +460,12 @@ export async function consumeParentCancellationEvents(
       result.buildJobsCancelled += outcome.buildJobsCancelled;
       result.settledNoGrant += outcome.settledNoGrant;
       result.reservationsReleased += outcome.reservationsReleased;
+      if (outcome.reservationsReleased > 0) {
+        recordBuildSlotsReleased('parent_cancel', outcome.reservationsReleased);
+      }
       result.unresolved += outcome.unresolved;
     } catch (error) {
+      recordBuildSlotCleanupFailure('parent_cancel');
       const code = extractErrorCode(error);
       result.failed.push({ eventId: event.eventId, code });
       const backoff = retryBackoffSeconds(event.attempts, maxBackoffSeconds);

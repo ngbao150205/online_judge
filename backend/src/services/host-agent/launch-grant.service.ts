@@ -5,6 +5,7 @@ import { canonicalizeLaunchPermitV2, decodeLaunchPermitV2Canonical, signLaunchPe
 import { launchGrantConsumptionRequestDigest, launchGrantIssuanceRequestDigest } from '../../security/host-agent/grant-request-digest.js';
 import { HostAgentError, type HostAgentPrincipal } from './registration.service.js';
 import { calculateGrantUsability } from './grant-usability.js';
+import { recordBuildSlotsReleased } from '../../monitoring/metrics.js';
 
 export type GrantSettings = {
   db: PrismaClient;
@@ -256,7 +257,9 @@ export async function settleHostLaunchGrant(
   const evRef = input.evidenceReference.trim();
   if (!evRef) return fail(400, 'REQUEST_INVALID');
 
-  return settings.db.$transaction(async tx => {
+  let releasedSlots = 0;
+  const outcome = await settings.db.$transaction(async tx => {
+    releasedSlots = 0;
     const initial = (await tx.$queryRaw<Array<{
       executionId: string;
       buildJobId: string;
@@ -356,7 +359,7 @@ export async function settleHostLaunchGrant(
             AND "settlementStatus" <> 'SETTLED'::"RuntimeSettlementStatus"
         `);
       }
-      await tx.$executeRaw(Prisma.sql`
+      releasedSlots = await tx.$executeRaw(Prisma.sql`
         UPDATE execution_reservations
         SET status = 'RELEASED'::"ReservationStatus",
             "releasedAt" = COALESCE("releasedAt", ${now}),
@@ -450,7 +453,7 @@ export async function settleHostLaunchGrant(
         AND "settlementStatus" <> 'SETTLED'::"RuntimeSettlementStatus"
     `);
 
-    await tx.$executeRaw(Prisma.sql`
+    releasedSlots = await tx.$executeRaw(Prisma.sql`
       UPDATE execution_reservations
       SET status = 'RELEASED'::"ReservationStatus",
           "releasedAt" = COALESCE("releasedAt", ${now}),
@@ -467,4 +470,6 @@ export async function settleHostLaunchGrant(
       stateVersion: (grant.stateVersion + 1n).toString(),
     };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+  if (releasedSlots > 0) recordBuildSlotsReleased('settle', releasedSlots);
+  return outcome;
 }

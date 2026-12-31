@@ -1,6 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { PrismaClient } from '@prisma/client';
+import {
+  recordBuildSlotCleanupFailure,
+  recordBuildSlotsReclaimed,
+  recordBuildSlotsReleased,
+  setBuildSlotCounts,
+} from '../../monitoring/metrics.js';
 
 type DbLike = Pick<PrismaClient, '$queryRaw' | '$transaction'>;
 
@@ -535,8 +541,13 @@ export async function reclaimExpiredBuildLeases(
       if (outcome.enqueued) cancelCommandsEnqueued += 1;
       if (outcome.settledNoGrant) settledNoGrant += 1;
       reservationsReleased += outcome.reservationsReleased;
+      if (outcome.reservationsReleased > 0) {
+        recordBuildSlotsReclaimed(outcome.reservationsReleased);
+        recordBuildSlotsReleased('reclaim', outcome.reservationsReleased);
+      }
       if (outcome.unresolved) unresolved += 1;
     } catch (error) {
+      recordBuildSlotCleanupFailure('reclaim');
       failed.push({
         buildAttemptId: candidate.buildAttemptId,
         code: extractErrorCode(error),
@@ -553,4 +564,31 @@ export async function reclaimExpiredBuildLeases(
     unresolved,
     failed,
   };
+}
+
+/** Refresh BUILD-pool reservation slot gauges from durable database state. */
+export async function refreshBuildSlotGauges(
+  db: DbLike,
+): Promise<{ reserved: number; claimed: number } | null> {
+  try {
+    const rows = await db.$queryRaw<Array<{ status: string; count: bigint | number }>>(Prisma.sql`
+      SELECT status::text AS status, count(*)::bigint AS count
+      FROM execution_reservations
+      WHERE pool = 'BUILD'::"WorkerPool"
+        AND status IN ('RESERVED'::"ReservationStatus", 'CLAIMED'::"ReservationStatus")
+      GROUP BY status
+    `);
+    let reserved = 0;
+    let claimed = 0;
+    for (const row of rows) {
+      const n = Number(row.count);
+      if (row.status === 'RESERVED') reserved = n;
+      if (row.status === 'CLAIMED') claimed = n;
+    }
+    setBuildSlotCounts({ reserved, claimed });
+    return { reserved, claimed };
+  } catch {
+    recordBuildSlotCleanupFailure('refresh');
+    return null;
+  }
 }

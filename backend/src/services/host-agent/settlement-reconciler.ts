@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { HostAgentSettings } from './registration.service.js';
 import { settleHostAgentCommand } from './command.service.js';
+import { recordBuildSlotsReleased } from '../../monitoring/metrics.js';
 
 export type ReportedCommandCandidate = {
   commandId: string;
@@ -95,7 +96,9 @@ async function settleReportedCancelCommandAtomically(
   candidate: ReportedCommandCandidate,
   settings: HostAgentSettings,
 ): Promise<{ idempotentReplay: boolean }> {
-  return settings.db.$transaction(async (tx) => {
+  let releasedSlots = 0;
+  const outcome = await settings.db.$transaction(async (tx) => {
+    releasedSlots = 0;
     // Non-locking lookup of parent IDs first so locks follow global order:
     // BuildJob -> BuildAttempt -> HostLaunchGrant -> HostAgentCommand.
     const refRows = await tx.$queryRaw<Array<{
@@ -311,7 +314,7 @@ async function settleReportedCancelCommandAtomically(
         AND "settlementStatus" <> 'SETTLED'::"RuntimeSettlementStatus"
     `);
 
-    await tx.$executeRaw(Prisma.sql`
+    releasedSlots = await tx.$executeRaw(Prisma.sql`
       UPDATE execution_reservations
       SET status = 'RELEASED'::"ReservationStatus",
           "releasedAt" = COALESCE("releasedAt", ${now}),
@@ -322,6 +325,8 @@ async function settleReportedCancelCommandAtomically(
 
     return { idempotentReplay: false };
   });
+  if (releasedSlots > 0) recordBuildSlotsReleased('settle', releasedSlots);
+  return outcome;
 }
 
 export async function reconcileReportedHostAgentSettlements(

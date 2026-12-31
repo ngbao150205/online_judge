@@ -2,7 +2,9 @@ import prisma from '../../config/db.js';
 import {
   listDispatchableBuildJobs,
   reclaimExpiredBuildLeases,
+  refreshBuildSlotGauges,
 } from './build-dispatcher.service.js';
+import { recordBuildSlotCleanupFailure } from '../../monitoring/metrics.js';
 import {
   createSqsBuildCommandSender,
   type BuildCommandSender,
@@ -126,12 +128,14 @@ export function startBuildDispatcherLoop(
     if (!enableReclaim || closed || reclaiming) return inflightReclaim ?? Promise.resolve();
     reclaiming = true;
     const task = reclaimExpiredBuildLeases(prisma, { limit: batchLimit })
-      .then((res) => {
+      .then(async (res) => {
         if (res.scanned > 0 || res.failed.length > 0) {
           console.info('[BuildDispatcher] reclaimExpiredBuildLeases:', res);
         }
+        await refreshBuildSlotGauges(prisma);
       })
       .catch((error) => {
+        recordBuildSlotCleanupFailure('reclaim');
         console.error('[BuildDispatcher] reclaimExpiredBuildLeases error:', error);
       })
       .finally(() => {
