@@ -693,4 +693,174 @@ func TestSPV2PerLanguageResourceMatrix(t *testing.T) {
 			}
 		})
 	})
+
+	// Group D (D2-E.4): per-language cumulative CPU, cancel, TS CPU quota throttle, and OOM kill
+	t.Run("per_language_cpu_cancel_oom", func(t *testing.T) {
+		for _, tc := range []struct {
+			lang     string
+			cpuLimMs uint64
+			source   []byte
+		}{
+			{"c", 100, []byte("int main(void) { return 0; }\n")},
+			{"python", 200, buildPythonBigPycSource()},
+			{"javascript", 100, []byte("console.log(1);\n")},
+		} {
+			tc := tc
+			t.Run(tc.lang+"_cpu_limit", func(t *testing.T) {
+				cpuPolicy := basePolicy
+				cpuPolicy.CPUTimeLimitMs = tc.cpuLimMs
+				cpuProfiles := makeProfiles(gcc, gccDigest, python, pythonDigest, node, nodeDigest, cpuPolicy)
+				cpuRunner, err := NewBuildRunner(context.Background(), BuildRunnerConfig{
+					WorkspaceRoot: root, RequireScratchQuota: true, ToolchainProfiles: cpuProfiles, HostMaxResources: basePolicy,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				profile := findProfile(t, cpuProfiles, tc.lang)
+				ws := acquireQuotaWorkspace(t, provider, "cpu-"+tc.lang, quotaBytes)
+				stageWorkspaceSource(t, ws, profile.SourceFilename, tc.source)
+				input := makeValidatedBuildInput(t, provider, ws, profile, tc.source, 45000, 1024)
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				res := cpuRunner.RunBuild(ctx, input)
+				if res.StagedArtifact != nil {
+					defer res.StagedArtifact.Close()
+				}
+				ev := res.ContainerEvidence
+				t.Logf("CPU_LIMIT lang=%s limitMs=%d timeoutCode=%q reason=%q infra=%q cpuMs=%d durMs=%d peakMiB=%.2f removed=%t",
+					tc.lang, tc.cpuLimMs, res.BuildTimeoutCode, res.Evidence.Reason, res.InfrastructureErrorCode,
+					ev.CPUTimeMs, res.Evidence.DurationNanos/1e6, float64(ev.MemoryPeakBytes)/(1024*1024), ev.Removed)
+				if res.BuildTimeoutCode != "BUILD_CPU_TIME_LIMIT_EXCEEDED" || !ev.Removed || !ev.TerminationVerified || res.StagedArtifact != nil {
+					t.Fatalf("%s cpu limit failed: timeout=%q reason=%q infra=%q cpuMs=%d ev=%+v",
+						tc.lang, res.BuildTimeoutCode, res.Evidence.Reason, res.InfrastructureErrorCode, ev.CPUTimeMs, ev)
+				}
+			})
+		}
+
+		cancelPolicy := basePolicy
+		cancelPolicy.CPUQuotaMilli = 100 // cpu.max = 10000 100000 (0.1 CPU)
+		cancelProfiles := makeProfiles(gcc, gccDigest, python, pythonDigest, node, nodeDigest, cancelPolicy)
+		cancelRunner, err := NewBuildRunner(context.Background(), BuildRunnerConfig{
+			WorkspaceRoot: root, RequireScratchQuota: true, ToolchainProfiles: cancelProfiles, HostMaxResources: basePolicy,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			lang   string
+			source []byte
+		}{
+			{"c", []byte("int main(void) { return 0; }\n")},
+			{"python", buildPythonBigPycSource()},
+			{"javascript", []byte("console.log(1);\n")},
+		} {
+			tc := tc
+			t.Run(tc.lang+"_cancel", func(t *testing.T) {
+				profile := findProfile(t, cancelProfiles, tc.lang)
+				ws := acquireQuotaWorkspace(t, provider, "cancel-"+tc.lang, quotaBytes)
+				stageWorkspaceSource(t, ws, profile.SourceFilename, tc.source)
+				input := makeValidatedBuildInput(t, provider, ws, profile, tc.source, 45000, 1024)
+				ctx, cancel := context.WithCancel(context.Background())
+				go func() {
+					time.Sleep(800 * time.Millisecond)
+					cancel()
+				}()
+				res := cancelRunner.RunBuild(ctx, input)
+				if res.StagedArtifact != nil {
+					defer res.StagedArtifact.Close()
+				}
+				ev := res.ContainerEvidence
+				t.Logf("CANCEL lang=%s reason=%q timeoutCode=%q infra=%q started=%t cpuMs=%d durMs=%d peakMiB=%.2f removed=%t",
+					tc.lang, res.Evidence.Reason, res.BuildTimeoutCode, res.InfrastructureErrorCode, ev.Started,
+					ev.CPUTimeMs, res.Evidence.DurationNanos/1e6, float64(ev.MemoryPeakBytes)/(1024*1024), ev.Removed)
+				if res.Evidence.Reason != build.TerminationCancelled || !ev.Started || !ev.Removed || !ev.TerminationVerified || res.StagedArtifact != nil {
+					t.Fatalf("%s cancel failed: reason=%q infra=%q started=%t ev=%+v",
+						tc.lang, res.Evidence.Reason, res.InfrastructureErrorCode, ev.Started, ev)
+				}
+			})
+		}
+
+		t.Run("typescript_cpu_quota_throttled", func(t *testing.T) {
+			tsThrottlePolicy := basePolicy
+			tsThrottlePolicy.CPUQuotaMilli = 100
+			tsThrottlePolicy.WallTimeLimitMs = 3000
+			tsThrottleProfiles := makeProfiles(gcc, gccDigest, python, pythonDigest, node, nodeDigest, tsThrottlePolicy)
+			tsThrottleRunner, err := NewBuildRunner(context.Background(), BuildRunnerConfig{
+				WorkspaceRoot: root, RequireScratchQuota: true, ToolchainProfiles: tsThrottleProfiles, HostMaxResources: basePolicy,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			profile := findProfile(t, tsThrottleProfiles, "typescript")
+			ws := acquireQuotaWorkspace(t, provider, "quota-ts", quotaBytes)
+			src := []byte("export const answer: number = 42;\n")
+			stageWorkspaceSource(t, ws, profile.SourceFilename, src)
+			input := makeValidatedBuildInput(t, provider, ws, profile, src, 3000, 1024)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			res := tsThrottleRunner.RunBuild(ctx, input)
+			if res.StagedArtifact != nil {
+				defer res.StagedArtifact.Close()
+			}
+			ev := res.ContainerEvidence
+			durMs := res.Evidence.DurationNanos / 1e6
+			t.Logf("TS_CPU_QUOTA timeoutCode=%q reason=%q infra=%q cpuMs=%d durMs=%d peakMiB=%.2f removed=%t",
+				res.BuildTimeoutCode, res.Evidence.Reason, res.InfrastructureErrorCode, ev.CPUTimeMs, durMs,
+				float64(ev.MemoryPeakBytes)/(1024*1024), ev.Removed)
+			if res.BuildTimeoutCode != "BUILD_WALL_TIMEOUT" || !ev.Removed || !ev.TerminationVerified || res.StagedArtifact != nil ||
+				durMs == 0 || ev.CPUTimeMs > uint64(durMs)/2+200 {
+				t.Fatalf("ts cpu quota throttle failed: timeout=%q cpuMs=%d durMs=%d ev=%+v",
+					res.BuildTimeoutCode, ev.CPUTimeMs, durMs, ev)
+			}
+		})
+
+		for _, tc := range []struct {
+			lang   string
+			memMiB uint64
+			source []byte
+		}{
+			{"c", 16, []byte("int main(void) { return 0; }\n")},
+			{"python", 16, buildPythonBigPycSource()},
+			{"javascript", 24, []byte("console.log(1);\n")},
+			{"typescript", 256, buildTypeScriptRealisticSource()},
+		} {
+			tc := tc
+			t.Run(tc.lang+"_oom_kill", func(t *testing.T) {
+				oomPolicy := basePolicy
+				oomPolicy.MemoryLimitMiB = tc.memMiB
+				oomPolicy.MemorySwapLimitMiB = tc.memMiB
+				oomProfiles := makeProfiles(gcc, gccDigest, python, pythonDigest, node, nodeDigest, oomPolicy)
+				oomRunner, err := NewBuildRunner(context.Background(), BuildRunnerConfig{
+					WorkspaceRoot: root, RequireScratchQuota: true, ToolchainProfiles: oomProfiles, HostMaxResources: basePolicy,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				profile := findProfile(t, oomProfiles, tc.lang)
+				ws := acquireQuotaWorkspace(t, provider, "oom-"+tc.lang, quotaBytes)
+				stageWorkspaceSource(t, ws, profile.SourceFilename, tc.source)
+				input := makeValidatedBuildInput(t, provider, ws, profile, tc.source, 45000, tc.memMiB)
+				ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+				defer cancel()
+				res := oomRunner.RunBuild(ctx, input)
+				if res.StagedArtifact != nil {
+					defer res.StagedArtifact.Close()
+				}
+				ev := res.ContainerEvidence
+				exit := -1
+				if res.Evidence.ExitCode != nil {
+					exit = *res.Evidence.ExitCode
+				}
+				t.Logf("OOM_KILL lang=%s memMiB=%d exit=%d rejected=%t infra=%q timeout=%q reason=%q peakMiB=%.2f cpuMs=%d removed=%t stderr=%q",
+					tc.lang, tc.memMiB, exit, res.CompilerRejected, res.InfrastructureErrorCode, res.BuildTimeoutCode, res.Evidence.Reason,
+					float64(ev.MemoryPeakBytes)/(1024*1024), ev.CPUTimeMs, ev.Removed, strings.TrimSpace(string(res.Output.Stderr)))
+				if res.InfrastructureErrorCode != "BUILD_OOM_KILLED" || res.CompilerRejected || res.StagedArtifact != nil ||
+					!ev.Removed || !ev.TerminationVerified {
+					t.Fatalf("%s oom kill misclassified: exit=%d rejected=%t infra=%q timeout=%q peakMiB=%.2f ev=%+v",
+						tc.lang, exit, res.CompilerRejected, res.InfrastructureErrorCode, res.BuildTimeoutCode,
+						float64(ev.MemoryPeakBytes)/(1024*1024), ev)
+				}
+			})
+		}
+	})
 }
