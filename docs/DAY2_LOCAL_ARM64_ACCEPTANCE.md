@@ -228,3 +228,10 @@ Consolidation date: 2027-01-01. Current repository HEAD on both MacBook and Ubun
 
 - Đã bổ sung `backend/tests/spv2-cpp-python.integration.test.mjs` PASS (`0` leftover) để đối xứng hóa 5/5 ngôn ngữ trên PostgreSQL disposable mTLS cùng `spv2-c` và `spv2-node`.
 - Đã kiểm tra secret guard toàn bộ thay đổi (xác nhận `spv2-node:40` là `randomBytes` runtime, `d2b5:121` là fixture test, `.env.example` chỉ chứa giá trị mặc định không nhạy cảm) và tách thành 4 commit local trên `backend-dev` (chưa `git push`).
+
+## Phụ lục Part 5 — Per-language Resource Enforcement (2027-01-01)
+
+- Hoàn tất kiểm chứng `memory.peak` 6/6, `edquot_32mib` 5/5 (`cpp`/`c`/`python`/`javascript`/`typescript`), và `timeout_cancel_limits` 6/6 trên VM `nb` (`070223`, `070811`, `071213`). Xem bảng đầy đủ tại `docs/DAY2_RESOURCE_ACCEPTANCE_MATRIX.md` và log trích xuất tại `docs/evidence/day2-utm-runtime-20270101.txt`.
+- **`tsc` `memory.peak` dưới QEMU 8.2.3:** `506.11–535.76 MiB` → giữ `MemoryLimitMiB: 1024` và JS/TS `enabled: false` cho tới khi đo native `linux/amd64`.
+- **Sai khác `binfmt_misc` hiện hành trên `nb`:** đang trỏ `/usr/local/libexec/qemu-x86_64-static-8.2.3` (`enabled`, `flags: POF`) thay vì `/usr/libexec/qemu-binfmt/x86_64-binfmt-P`.
+- **Nợ kỹ thuật `EDQUOT` cho D2-E:** `cpp`/`c`/`python` exit `1` → `CompilerRejected=true`, `tsc` exit `2` (`TS5033`, `-122`) → `CONTAINERD_PROCESS_EXIT_NONZERO`.

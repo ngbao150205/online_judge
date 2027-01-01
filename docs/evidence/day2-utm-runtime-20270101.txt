@@ -109,3 +109,85 @@ ok  	kltn-worker/internal/hostagent	27.923s
     --- PASS: TestSPV2QuotaBackedBuilds/typescript (22.52s)
 PASS
 ok  	kltn-worker/internal/hostagent	25.833s
+
+================================================================
+PART 5 — Per-language Resource Enforcement (ARM64/UTM, QEMU 8.2.3)
+================================================================
+
+### LOG: /tmp/spv2-res-matrix-20270101-070223.log
+### SHA256: e0db230fd453db2b6f96c5cceb2e27be6ccc30b16d7b1481646b9386cc30c851
+=== RUN   TestSPV2PerLanguageResourceMatrix
+=== RUN   TestSPV2PerLanguageResourceMatrix/memory_peak_baseline
+=== RUN   TestSPV2PerLanguageResourceMatrix/memory_peak_baseline/cpp
+    spv2_resource_matrix_linux_test.go:310: MEM_PEAK case=cpp lang=cpp peakBytes=51871744 peakMiB=49.47 cpuMs=630 durMs=635 usageBytes=32768 qgroup=0/310
+=== RUN   TestSPV2PerLanguageResourceMatrix/memory_peak_baseline/c
+    spv2_resource_matrix_linux_test.go:310: MEM_PEAK case=c lang=c peakBytes=64049152 peakMiB=61.08 cpuMs=489 durMs=552 usageBytes=32768 qgroup=0/311
+=== RUN   TestSPV2PerLanguageResourceMatrix/memory_peak_baseline/python
+    spv2_resource_matrix_linux_test.go:310: MEM_PEAK case=python lang=python peakBytes=37822464 peakMiB=36.07 cpuMs=801 durMs=816 usageBytes=16384 qgroup=0/312
+=== RUN   TestSPV2PerLanguageResourceMatrix/memory_peak_baseline/javascript
+    spv2_resource_matrix_linux_test.go:310: MEM_PEAK case=javascript lang=javascript peakBytes=59748352 peakMiB=56.98 cpuMs=367 durMs=394 usageBytes=16384 qgroup=0/313
+=== RUN   TestSPV2PerLanguageResourceMatrix/memory_peak_baseline/typescript_minimal
+    spv2_resource_matrix_linux_test.go:310: MEM_PEAK case=typescript_minimal lang=typescript peakBytes=561782784 peakMiB=535.76 cpuMs=22598 durMs=22615 usageBytes=16384 qgroup=0/314
+=== RUN   TestSPV2PerLanguageResourceMatrix/memory_peak_baseline/typescript_realistic_imports
+    spv2_resource_matrix_linux_test.go:310: MEM_PEAK case=typescript_realistic_imports lang=typescript peakBytes=530690048 peakMiB=506.11 cpuMs=22296 durMs=22285 usageBytes=16384 qgroup=0/315
+=== RUN   TestSPV2PerLanguageResourceMatrix/edquot_32mib
+=== RUN   TestSPV2PerLanguageResourceMatrix/edquot_32mib/cpp
+    spv2_resource_matrix_linux_test.go:346: EDQUOT_RESULT lang=cpp mode=compiler_data_output exit=1 rejected=true infra="" timeout="" staged=false quotaMsg=false usageBytes=16384 limit=33554432 peakMiB=173.32 cpuMs=663 stderr="/usr/bin/ld: final link failed: No space left on device\ncollect2: error: ld returned 1 exit status"
+=== RUN   TestSPV2PerLanguageResourceMatrix/edquot_32mib/c
+    spv2_resource_matrix_linux_test.go:346: EDQUOT_RESULT lang=c mode=compiler_data_output exit=1 rejected=true infra="" timeout="" staged=false quotaMsg=false usageBytes=16384 limit=33554432 peakMiB=131.34 cpuMs=551 stderr="/usr/bin/ld: final link failed: No space left on device\ncollect2: error: ld returned 1 exit status"
+=== RUN   TestSPV2PerLanguageResourceMatrix/edquot_32mib/python
+=== RUN   TestSPV2PerLanguageResourceMatrix/edquot_32mib/typescript
+=== RUN   TestSPV2PerLanguageResourceMatrix/edquot_32mib/javascript_staging_and_readonly
+    spv2_resource_matrix_linux_test.go:464: EDQUOT_RESULT lang=javascript mode=staging_write written=33292309 usageBytes=33312768 limit=33554432 writeErr=write /mnt/btrfs-lab/workspaces/1630188cc9c9e333a51c135e46d85fafeda8f35124bb45213b69216f47bce305/main.js: disk quota exceeded syncErr=<nil> closeErr=<nil>
+    spv2_resource_matrix_linux_test.go:486: JS_READONLY_NEARFULL preUsage=33505280 postUsage=33505280 limit=33554432 peakMiB=48.69 cpuMs=364
+=== RUN   TestSPV2PerLanguageResourceMatrix/timeout_cancel_limits
+=== RUN   TestSPV2PerLanguageResourceMatrix/timeout_cancel_limits/c_wall_timeout_throttled
+    spv2_resource_matrix_linux_test.go:528: WALL_THROTTLED lang=c timeoutCode="BUILD_WALL_TIMEOUT" reason="BUILD_TIMEOUT" infra="" cpuMs=45 durMs=325 peakMiB=8.93 removed=true
+=== RUN   TestSPV2PerLanguageResourceMatrix/timeout_cancel_limits/python_wall_timeout_throttled
+    spv2_resource_matrix_linux_test.go:528: WALL_THROTTLED lang=python timeoutCode="BUILD_WALL_TIMEOUT" reason="BUILD_TIMEOUT" infra="" cpuMs=43 durMs=317 peakMiB=6.04 removed=true
+=== RUN   TestSPV2PerLanguageResourceMatrix/timeout_cancel_limits/javascript_wall_timeout_throttled
+    spv2_resource_matrix_linux_test.go:528: WALL_THROTTLED lang=javascript timeoutCode="BUILD_WALL_TIMEOUT" reason="BUILD_TIMEOUT" infra="" cpuMs=44 durMs=315 peakMiB=18.79 removed=true
+=== RUN   TestSPV2PerLanguageResourceMatrix/timeout_cancel_limits/typescript_wall_timeout
+    spv2_resource_matrix_linux_test.go:551: TS_WALL_TIMEOUT timeoutCode="BUILD_WALL_TIMEOUT" reason="BUILD_TIMEOUT" cpuMs=2003 durMs=1969 peakMiB=142.48 removed=true
+=== RUN   TestSPV2PerLanguageResourceMatrix/timeout_cancel_limits/typescript_cpu_limit
+    spv2_resource_matrix_linux_test.go:581: TS_CPU_LIMIT timeoutCode="BUILD_CPU_TIME_LIMIT_EXCEEDED" reason="BUILD_TIMEOUT" cpuMs=2016 durMs=1976 peakMiB=135.76 removed=true
+=== RUN   TestSPV2PerLanguageResourceMatrix/timeout_cancel_limits/typescript_cancel
+    spv2_resource_matrix_linux_test.go:605: TS_CANCEL reason="CANCELLED" timeoutCode="" infra="" cpuMs=1472 durMs=1470 peakMiB=121.99 removed=true
+--- FAIL: TestSPV2PerLanguageResourceMatrix (90.69s)
+FAIL
+FAIL	kltn-worker/internal/hostagent	90.697s
+FAIL
+
+### LOG: /tmp/spv2-res-edquot-20270101-070811.log
+### SHA256: 88e4a83efb749c93bca5ba63ac7b43f807b2161d027ee883d016dfa080085fe1
+=== RUN   TestSPV2PerLanguageResourceMatrix
+=== RUN   TestSPV2PerLanguageResourceMatrix/edquot_32mib
+=== RUN   TestSPV2PerLanguageResourceMatrix/edquot_32mib/cpp
+    spv2_resource_matrix_linux_test.go:365: EDQUOT_RESULT lang=cpp mode=compiler_data_output exit=1 rejected=true infra="" timeout="" staged=false quotaMsg=false spaceMsg=true usageBytes=16384 limit=33554432 peakMiB=170.92 cpuMs=771 stderr="/usr/bin/ld: final link failed: No space left on device\ncollect2: error: ld returned 1 exit status"
+=== RUN   TestSPV2PerLanguageResourceMatrix/edquot_32mib/c
+    spv2_resource_matrix_linux_test.go:365: EDQUOT_RESULT lang=c mode=compiler_data_output exit=1 rejected=true infra="" timeout="" staged=false quotaMsg=false spaceMsg=true usageBytes=16384 limit=33554432 peakMiB=127.63 cpuMs=613 stderr="/usr/bin/ld: final link failed: No space left on device\ncollect2: error: ld returned 1 exit status"
+=== RUN   TestSPV2PerLanguageResourceMatrix/edquot_32mib/python
+    spv2_resource_matrix_linux_test.go:399: EDQUOT_RESULT lang=python mode=prefilled_pyc srcBytes=27088 preUsage=33538048 headroom=16384 postUsage=33538048 limit=33554432 exit=1 rejected=true infra="" timeout="" staged=false quotaMsg=true spaceMsg=false peakMiB=35.63 cpuMs=810 stderr="[Errno 122] Disk quota exceeded: '__pycache__'" stdout=""
+=== RUN   TestSPV2PerLanguageResourceMatrix/edquot_32mib/typescript
+    spv2_resource_matrix_linux_test.go:432: EDQUOT_RESULT lang=typescript mode=prefilled_emit srcBytes=28707 preUsage=33538048 headroom=16384 postUsage=33538048 limit=33554432 exit=2 rejected=false infra="CONTAINERD_PROCESS_EXIT_NONZERO" timeout="" staged=false quotaMsg=false spaceMsg=false peakMiB=518.32 cpuMs=21388 stderr="" stdout="error TS5033: Could not write file '/workspace/out/main.js': Unknown system error -122: Unknown system error -122, mkdir '/workspace/out'."
+    spv2_resource_matrix_linux_test.go:441: TS_EDQUOT_OBSERVATION_UNEXPECTED: tsc exited=2 staged=false stdout="error TS5033: Could not write file '/workspace/out/main.js': Unknown system error -122: Unknown system error -122, mkdir '/workspace/out'.\n" stderr=""
+=== RUN   TestSPV2PerLanguageResourceMatrix/edquot_32mib/javascript_staging_and_readonly
+    spv2_resource_matrix_linux_test.go:484: EDQUOT_RESULT lang=javascript mode=staging_write written=33521664 usageBytes=33538048 limit=33554432 writeErr=write /mnt/btrfs-lab/workspaces/52f8eeb31a7cd0815c969bdbf7f9d85fe429aa5a7ab8a597410864c0bb461518/main.js: disk quota exceeded syncErr=<nil> closeErr=<nil>
+    spv2_resource_matrix_linux_test.go:506: JS_READONLY_NEARFULL preUsage=33505280 postUsage=33505280 limit=33554432 peakMiB=48.71 cpuMs=319
+--- FAIL: TestSPV2PerLanguageResourceMatrix (26.19s)
+FAIL
+FAIL	kltn-worker/internal/hostagent	26.195s
+FAIL
+
+### LOG: /tmp/spv2-res-ts-edquot-20270101-071213.log
+### SHA256: 27c284a5a91ae714b9e42609295b1cf16cc0e756bd49b7dc2d1de7683342e1c1
+=== RUN   TestSPV2PerLanguageResourceMatrix
+=== RUN   TestSPV2PerLanguageResourceMatrix/edquot_32mib
+=== RUN   TestSPV2PerLanguageResourceMatrix/edquot_32mib/typescript
+    spv2_resource_matrix_linux_test.go:437: EDQUOT_RESULT lang=typescript mode=prefilled_emit srcBytes=28707 preUsage=33538048 headroom=16384 postUsage=33538048 limit=33554432 exit=2 rejected=false infra="CONTAINERD_PROCESS_EXIT_NONZERO" timeout="" staged=false quotaMsg=false spaceMsg=false peakMiB=523.62 cpuMs=21598 stderr="" stdout="error TS5033: Could not write file '/workspace/out/main.js': Unknown system error -122: Unknown system error -122, mkdir '/workspace/out'."
+--- PASS: TestSPV2PerLanguageResourceMatrix (22.15s)
+PASS
+ok  	kltn-worker/internal/hostagent	22.156s
+
+### BINFMT_SNAPSHOT_20270101:
+enabled interpreter /usr/local/libexec/qemu-x86_64-static-8.2.3 flags: POF offset 0 magic 7f454c4602010100000000000000000002003e00 mask fffffffffffefefcfffffffffffffffffeffffff
