@@ -180,6 +180,7 @@ test('SPV2 C PostgreSQL admission, claim, fetch and release', {skip: process.env
     assert.equal(immutable.artifact.abiProfile, 'gcc-14-linux-amd64');
     assert.equal(immutable.artifact.toolchainDigest, imageDigest);
     assert.equal(immutable.fencingGeneration, '1');
+    assert.deepEqual(immutable.limits, { timeLimitMs: 60000, memoryLimitMiB: 512, outputLimitBytes: 1048576 });
     t.diagnostic('SPV2_C_ADMISSION_CLAIM_FETCH_VERIFIED');
 
     // Test-only expiry in the disposable container; use the real reclaim service.

@@ -29,6 +29,31 @@ export class BuildRpcError extends Error {
 }
 
 type Db = typeof prisma;
+export type BuildResourceLimits = {
+  timeLimitMs: number;
+  memoryLimitMiB: number;
+  outputLimitBytes: number;
+};
+export const DEFAULT_BUILD_RESOURCE_LIMITS: Readonly<BuildResourceLimits> = {
+  timeLimitMs: 60_000,
+  memoryLimitMiB: 512,
+  outputLimitBytes: 1_048_576,
+};
+export function resolveBuildLimits(input?: BuildResourceLimits): BuildResourceLimits {
+  const resolved = input ?? DEFAULT_BUILD_RESOURCE_LIMITS;
+  if (
+    !Number.isInteger(resolved.timeLimitMs) || resolved.timeLimitMs <= 0 ||
+    !Number.isInteger(resolved.memoryLimitMiB) || resolved.memoryLimitMiB <= 0 ||
+    !Number.isInteger(resolved.outputLimitBytes) || resolved.outputLimitBytes <= 0
+  ) {
+    fail(status.FAILED_PRECONDITION, 'BUILD_LIMITS_INVALID');
+  }
+  return {
+    timeLimitMs: resolved.timeLimitMs,
+    memoryLimitMiB: resolved.memoryLimitMiB,
+    outputLimitBytes: resolved.outputLimitBytes,
+  };
+}
 export type BuildControlSettings = {
   enabled: boolean;
   accepting?: () => boolean;
@@ -38,6 +63,7 @@ export type BuildControlSettings = {
   tokenHmacKey?: string;
   tokenKeyVersion: string;
   maxSourceBytes: number;
+  buildLimits?: BuildResourceLimits;
   artifactStorage?: ArtifactStorageService;
   db?: Db;
 };
@@ -617,7 +643,7 @@ export async function fetchBuildInput(raw: unknown, call: Parameters<typeof auth
         schemaVersion: 1, executionId, buildJobId, buildAttemptId: attempt.id,
         fencingGeneration: attempt.generation.toString(), language: parent.language,
         targetProfile: parent.targetProfile, policyVersion: parent.policyVersion,
-        limits: parent.limits, deadlineAt: job.deadlineAt.toISOString(),
+        limits: resolveBuildLimits(settings.buildLimits), deadlineAt: job.deadlineAt.toISOString(),
         retryPolicy: job.retryPolicy,
         artifact: {
           artifactId: artifact.id, version: artifact.version, objectKey: artifact.objectKey,

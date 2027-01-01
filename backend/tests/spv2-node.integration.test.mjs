@@ -355,6 +355,7 @@ test('SPV2 JS/TS PostgreSQL admission, mTLS claim, fetch and no-grant reclaim', 
       assert.equal(immutable.artifact.abiProfile, c.abi);
       assert.equal(immutable.artifact.toolchainDigest, nodeDigest);
       assert.equal(immutable.fencingGeneration, '1');
+      assert.deepEqual(immutable.limits, { timeLimitMs: 60000, memoryLimitMiB: 512, outputLimitBytes: 1048576 });
 
       assert.equal(
         (await pool.query('UPDATE build_attempts SET "leaseUntil"=clock_timestamp()-interval \'1 second\' WHERE id=$1', [job.currentAttemptId])).rowCount,

@@ -33,6 +33,11 @@ export function workerGatewayHandlers(settings: RegistrationSettings, buildSetti
     tokenHmacKey: buildSettings?.tokenHmacKey ?? env.WORKER_BUILD_LEASE_HMAC_KEY,
     tokenKeyVersion: buildSettings?.tokenKeyVersion ?? env.WORKER_BUILD_LEASE_HMAC_KEY_VERSION,
     maxSourceBytes: buildSettings?.maxSourceBytes ?? env.WORKER_BUILD_INPUT_MAX_SOURCE_BYTES,
+    buildLimits: buildSettings?.buildLimits ?? {
+      timeLimitMs: env.WORKER_BUILD_TIME_LIMIT_MS,
+      memoryLimitMiB: env.WORKER_BUILD_MEMORY_LIMIT_MIB,
+      outputLimitBytes: env.WORKER_BUILD_OUTPUT_LIMIT_BYTES,
+    },
     db: buildSettings?.db ?? settings.db,
     artifactStorage: buildSettings?.artifactStorage,
   };
