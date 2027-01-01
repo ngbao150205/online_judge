@@ -388,16 +388,29 @@ test('SPV2 C outbox accepts exact AMD64 profile and rejects cross-platform/profi
   }
 });
 
-test('SPV2 registry rejects outbox platform/profile mismatch and pending Node languages', () => {
+test('SPV2 registry rejects outbox platform/profile mismatch and Node payloads with mismatched durable identity', () => {
   const valid = makeRow();
   assert.equal(evaluateOutboxCandidate(valid).kind, 'publish');
   for (const payload of [
     { ...valid.payload, targetPlatform: 'linux/amd64' },
     { ...valid.payload, toolchainProfile: 'linux-arm64-python312' },
-    { ...valid.payload, language: 'javascript', targetPlatform: 'linux/amd64', toolchainProfile: 'linux-amd64-node24-js' },
-    { ...valid.payload, language: 'typescript', targetPlatform: 'linux/amd64', toolchainProfile: 'linux-amd64-node24-ts59' },
   ]) {
     assert.deepEqual(evaluateOutboxCandidate({ ...valid, payload }),
       { kind: 'cancel', reason: 'INVALID_OUTBOX_PAYLOAD' });
+  }
+  for (const [language, toolchainProfile] of [
+    ['javascript', 'linux-amd64-node24-js'], ['typescript', 'linux-amd64-node24-ts59'],
+  ]) {
+    const payload = { ...valid.payload, language, targetPlatform: 'linux/amd64', toolchainProfile };
+    assert.deepEqual(evaluateOutboxCandidate({ ...valid, payload }),
+      { kind: 'cancel', reason: 'PAYLOAD_DB_MISMATCH' });
+    const result = evaluateOutboxCandidate({ ...valid, payload, parentLanguage: language,
+      parentTargetProfile: toolchainProfile, jobProfile: toolchainProfile });
+    assert.equal(result.kind, 'publish');
+    assert.equal(result.envelope.language, language);
+    assert.equal(result.envelope.toolchainProfile, toolchainProfile);
+    assert.equal(result.envelope.targetPlatform, 'linux/amd64');
+    assert.equal(result.envelope.sourceDigest, SOURCE_HEX);
+    assert.equal(result.envelope.sourceRef, payload.sourceRef);
   }
 });

@@ -112,6 +112,38 @@ test('SPV2 C PostgreSQL admission, claim, fetch and release', {skip: process.env
       { client, settings: { ...settings, targetPlatform: 'linux/arm64' } }),
       err => err.code === 'EXECUTION_LANGUAGE_UNSUPPORTED');
     assert.equal(await client.interactiveExecution.count({ where: { userId: ids.user } }), 0);
+    for (const [language, sourceCode, profile, abi] of [
+      ['cpp', 'int main() { return 0; }', 'linux-amd64-cpp-gcc14', 'gcc-14-linux-amd64'],
+      ['python', 'print(1)', 'linux-amd64-python312', 'python-3.12-linux-amd64'],
+      ['javascript', 'console.log(1);', 'linux-amd64-node24-js', 'node-24-linux-amd64'],
+      ['typescript', 'const x: number = 1;', 'linux-amd64-node24-ts59', 'node-24-linux-amd64'],
+    ]) {
+      const request = { ...input, language, sourceCode, idempotencyKey: `spv2-profile-${language}` };
+      const nodeBuild = abi === 'node-24-linux-amd64';
+      if (nodeBuild) {
+        await assert.rejects(acceptExecutionRequest(request, { client, settings: {
+          ...settings, nodeBuildsEnabled: false, nodeImageDigest: imageDigest,
+        } }), error => error.code === 'EXECUTION_LANGUAGE_UNSUPPORTED');
+      }
+      await assert.rejects(acceptExecutionRequest(request, { client, settings: {
+        ...settings, nodeBuildsEnabled: true, nodeImageDigest: imageDigest, targetPlatform: 'linux/arm64',
+      } }), error => error.code === 'EXECUTION_LANGUAGE_UNSUPPORTED');
+      const result = await acceptExecutionRequest(request, { client, settings: {
+        ...settings, nodeBuildsEnabled: nodeBuild, nodeImageDigest: imageDigest,
+      } });
+      const artifact = await client.executionArtifact.findFirstOrThrow({ where: { executionId: result.executionId } });
+      assert.equal(artifact.platform, 'linux/amd64');
+      assert.equal(artifact.abiProfile, abi);
+      assert.equal(artifact.language, language);
+      const job = await client.buildJob.findUniqueOrThrow({ where: { executionId: result.executionId } });
+      assert.equal(job.profile, profile);
+      assert.equal(job.retryBudget, 0);
+      const event = await client.executionOutbox.findFirstOrThrow({ where: { executionId: result.executionId, eventType: 'BuildRequested' } });
+      assert.equal(event.payload.toolchainProfile, profile);
+      assert.equal(event.payload.sourceDigest, sha(sourceCode));
+      assert.equal(event.payload.targetPlatform, 'linux/amd64');
+      assert.equal(event.payload.language, language);
+    }
     const accepted = await acceptExecutionRequest(input, { client, settings });
     assert.equal(accepted.status, 'BUILDING');
     const replay = await acceptExecutionRequest(input, { client, settings });

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import {
   buildSlotCleanupFailuresTotal,
@@ -95,5 +97,25 @@ test('refreshBuildSlotGauges maps bigint rows, resets missing status, and record
   };
   const res = await refreshBuildSlotGauges(badDb);
   assert.equal(res, null);
+  assert.equal(await gaugeValue(buildSlotsReserved), 0, 'failed refresh preserves last known reserved gauge');
+  assert.equal(await gaugeValue(buildSlotsClaimed), 4, 'failed refresh preserves last known claimed gauge');
   assert.equal((await counterValue(buildSlotCleanupFailuresTotal, { stage: 'refresh' })) - fail0, 1);
+
+  const recovered = await refreshBuildSlotGauges({
+    $queryRaw: async () => [{ status: 'RESERVED', count: 2n }],
+    $transaction: async () => { throw new Error('unused'); },
+  });
+  assert.deepEqual(recovered, { reserved: 2, claimed: 0 });
+  assert.equal(await gaugeValue(buildSlotsReserved), 2);
+  assert.equal(await gaugeValue(buildSlotsClaimed), 0, 'successful refresh resets a formerly present status');
+});
+
+test('new process registry starts fresh while PostgreSQL-backed gauges are restored by refresh', async () => {
+  const metricsUrl = pathToFileURL(new URL('../dist/src/monitoring/metrics.js', import.meta.url).pathname).href;
+  const child = execFileSync(process.execPath, ['--input-type=module', '-e', `
+    const m = await import(${JSON.stringify(metricsUrl)});
+    const values = await Promise.all([m.buildSlotsReserved.get(), m.buildSlotsClaimed.get(), m.buildSlotsReclaimedTotal.get()]);
+    process.stdout.write(JSON.stringify(values.map(x => x.values[0]?.value ?? 0)));
+  `], { encoding: 'utf8', timeout: 10000 });
+  assert.deepEqual(JSON.parse(child), [0, 0, 0], 'new process starts with zero gauges and process-local counters');
 });

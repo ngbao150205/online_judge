@@ -48,8 +48,8 @@ test('D2-B5 selectedImageDigest fails closed on unsupported language and invalid
   assert.equal(selectedImageDigest({ language: 'python' }, settings), validLower);
 
   assert.equal(selectedImageDigest({ language: 'c' }, settings), validLower);
-  assert.equal(selectedImageDigest({ language: 'cpp' }, { ...settings, targetPlatform: 'linux/arm64' }), validLower);
-  assert.equal(selectedImageDigest({ language: 'python' }, { ...settings, targetPlatform: 'linux/arm64' }), validLower);
+  assertThrowsCode(() => selectedImageDigest({ language: 'cpp' }, { ...settings, targetPlatform: 'linux/arm64' }), 'EXECUTION_LANGUAGE_UNSUPPORTED');
+  assertThrowsCode(() => selectedImageDigest({ language: 'python' }, { ...settings, targetPlatform: 'linux/arm64' }), 'EXECUTION_LANGUAGE_UNSUPPORTED');
   assertThrowsCode(() => selectedImageDigest({ language: 'c' }, { ...settings, targetPlatform: 'linux/arm64' }), 'EXECUTION_LANGUAGE_UNSUPPORTED');
   for (const lang of ['js', 'ts', 'javascript', 'typescript', '']) {
     assertThrowsCode(() => selectedImageDigest({ language: lang }, settings), 'EXECUTION_LANGUAGE_UNSUPPORTED');
@@ -70,6 +70,10 @@ test('D2-B5 selectedImageDigest fails closed on unsupported language and invalid
       () => selectedImageDigest({ language: 'cpp' }, { cppImageDigest: bad, pythonImageDigest: validLower }),
       'EXECUTION_TOOLCHAIN_NOT_CONFIGURED',
     );
+    assertThrowsCode(
+      () => selectedImageDigest({ language: 'python' }, { cppImageDigest: validLower, pythonImageDigest: bad }),
+      'EXECUTION_TOOLCHAIN_NOT_CONFIGURED',
+    );
   }
 });
 
@@ -87,4 +91,36 @@ test('D2-B5 resolveLanguageProfiles fails closed without falling back to python'
   for (const lang of ['js', 'ts', 'javascript', 'typescript', '']) {
     assertThrowsCode(() => resolveLanguageProfiles(lang, 'amd64'), 'EXECUTION_LANGUAGE_UNSUPPORTED');
   }
+});
+
+test('SPV2 Node build planning is opt-in, exact, pinned and AMD64 only', async () => {
+  const { selectNewBuildPlan } = await import('../dist/src/services/execution/acceptance.service.js');
+  const digest = `sha256:${'a'.repeat(64)}`;
+  for (const [language, suffix, capability] of [
+    ['javascript', 'js', 'javascript.node24'], ['typescript', 'ts59', 'typescript.tsc59'],
+  ]) {
+    const imageProfile = 'linux-amd64-node24-' + suffix;
+    const settings = { nodeBuildsEnabled: true, nodeImageDigest: digest };
+    assert.deepEqual(selectNewBuildPlan(language, settings), {
+      targetPlatform: 'linux/amd64', imageProfile, abiProfile: 'node-24-linux-amd64', toolchainDigest: digest,
+    });
+    assert.equal(requiredBuildCapability(language, imageProfile), capability);
+    assertThrowsCode(() => requiredBuildCapability(language === 'javascript' ? 'typescript' : 'javascript', imageProfile),
+      'BUILD_TOOLCHAIN_PROFILE_UNSUPPORTED');
+    assertThrowsCode(() => selectNewBuildPlan(language, { nodeImageDigest: digest }), 'EXECUTION_LANGUAGE_UNSUPPORTED');
+    assertThrowsCode(() => selectNewBuildPlan(language, { ...settings, targetPlatform: 'linux/arm64' }), 'EXECUTION_LANGUAGE_UNSUPPORTED');
+    for (const nodeImageDigest of [undefined, 'node:24', digest.toUpperCase()]) {
+      assertThrowsCode(() => selectNewBuildPlan(language, { ...settings, nodeImageDigest }), 'EXECUTION_TOOLCHAIN_NOT_CONFIGURED');
+    }
+  }
+});
+
+
+test('Node admission stays off when only the digest is configured', async () => {
+  const { readEnvironment } = await import('../dist/src/config/env.js');
+  const env = { DATABASE_URL: 'postgresql://fixture:fixture@127.0.0.1:1/unused', JWT_SECRET: 'test-only-secret' };
+  const digest = `sha256:${'a'.repeat(64)}`;
+  assert.equal(readEnvironment({ ...env, EXECUTION_NODE_IMAGE_DIGEST: digest }).EXECUTION_NODE_BUILDS_ENABLED, false);
+  assert.equal(readEnvironment({ ...env, EXECUTION_NODE_IMAGE_DIGEST: digest, EXECUTION_NODE_BUILDS_ENABLED: 'true' }).EXECUTION_NODE_BUILDS_ENABLED, true);
+  assert.throws(() => readEnvironment({ ...env, EXECUTION_NODE_BUILDS_ENABLED: 'true' }), /EXECUTION_NODE_IMAGE_DIGEST/);
 });

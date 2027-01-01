@@ -52,6 +52,13 @@ import { createHostAgentPrivateServer } from '../dist/src/services/host-agent/pr
 import { canonicalizeLaunchPermitV2, verifyLaunchPermitV2 } from '../dist/src/security/host-agent/permit-crypto-v2.js';
 import { consumeHostLaunchGrant, issueHostLaunchGrant } from '../dist/src/services/host-agent/launch-grant.service.js';
 import { settleHostAgentCommand } from '../dist/src/services/host-agent/command.service.js';
+import { reconcileReportedHostAgentSettlements } from '../dist/src/services/host-agent/settlement-reconciler.js';
+import { buildSlotsReleasedTotal } from '../dist/src/monitoring/metrics.js';
+
+async function settlementReleaseMetric() {
+  const data = await buildSlotsReleasedTotal.get();
+  return data.values.find(value => value.labels.reason === 'settle')?.value ?? 0;
+}
 import { signLaunchPermit, verifyLaunchPermit } from '../dist/src/security/host-agent/permit-crypto.js';
 
 const ids = {
@@ -1409,14 +1416,21 @@ test('BE-2.1 migrations preserve legacy data and enforce persistence primitives'
           evidenceReference,
         ],
       );
+      const settleMetricBefore = await settlementReleaseMetric();
+      const reconciliation = await reconcileReportedHostAgentSettlements(hostAgentSettings, { limit: 10 });
+      assert.deepEqual(reconciliation.failed, []);
+      assert.equal(reconciliation.settled, 1, 'reconciler settles the durably reported cancellation');
+      assert.equal(reconciliation.replayed, 0);
+      assert.equal(await settlementReleaseMetric() - settleMetricBefore, 1, 'reconciler records only the committed reservation release');
+
       const settled = await settleHostAgentCommand({
         commandId: cmdRow.commandId,
         hostId: hostPrincipal.hostId,
         settlementEvidenceId,
       }, hostAgentSettings);
-      assert.equal(settled.status, 'SETTLED', 'authority settles reported CANCEL_BUILD command');
-      assert.equal(settled.grantStatus, 'SETTLED', 'authority closes CANCEL_REQUESTED grant to SETTLED');
-      assert.equal(settled.idempotentReplay, false);
+      assert.equal(settled.status, 'SETTLED', 'direct replay observes reconciler settlement');
+      assert.equal(settled.grantStatus, 'SETTLED');
+      assert.equal(settled.idempotentReplay, true);
       assert.ok(settled.settledAt);
 
       const settledReplay = await settleHostAgentCommand({
@@ -1428,6 +1442,7 @@ test('BE-2.1 migrations preserve legacy data and enforce persistence primitives'
       assert.equal(settledReplay.grantStatus, 'SETTLED');
       assert.equal(settledReplay.idempotentReplay, true);
       assert.equal(settledReplay.settledAt, settled.settledAt);
+      assert.equal(await settlementReleaseMetric() - settleMetricBefore, 1, 'settlement replay does not increment release metrics');
 
       const settledCmd = (await pool.query(
         'SELECT status::text AS status, "settledAt" IS NOT NULL AS "hasSettledAt" FROM host_agent_commands WHERE "commandId" = $1::uuid',
@@ -3260,7 +3275,7 @@ test('BE-2.1 migrations preserve legacy data and enforce persistence primitives'
     const acceptanceSettings = {
       canonicalEnabled: true, maxSnapshotBytes: 1024 * 1024, userWorkLimit: 1000, globalWorkLimit: 1000,
       outputLimitBytes: 1024 * 1024, policyVersion: 'integration-v1', submissionTimeoutSeconds: 1800,
-      buildMaxAttempts: 4,
+      buildMaxAttempts: 1,
       cppImageDigest: `sha256:${'a'.repeat(64)}`, pythonImageDigest: `sha256:${'b'.repeat(64)}`,
     };
     const hiddenTestcaseId = randomUUID();
@@ -3303,14 +3318,12 @@ test('BE-2.1 migrations preserve legacy data and enforce persistence primitives'
     assert.equal(await client.interactiveSession.count({ where: { executionId: submitAccepted.executionId } }), 0, 'session waits for Artifact READY');
     assert.equal(await client.buildJob.count({ where: { executionId: submitAccepted.executionId } }), 1);
     const acceptedBuildPolicy = await client.buildJob.findUnique({ where: { executionId: submitAccepted.executionId }, select: { retryBudget: true, retryPolicy: true } });
-    assert.equal(acceptedBuildPolicy.retryBudget, 3, 'maxAttempts 4 freezes retryBudget 3 at acceptance');
-    assert.deepEqual(acceptedBuildPolicy.retryPolicy, { maxAttempts: 4, policyVersion: 'integration-v1' });
-    for (const maxAttempts of [1, 2, 3]) {
+    assert.equal(acceptedBuildPolicy.retryBudget, 0);
+    assert.deepEqual(acceptedBuildPolicy.retryPolicy, { maxAttempts: 1, policyVersion: 'integration-v1' });
+    for (const maxAttempts of [0, 2, 4]) {
       const policyRequest = { ...playgroundRequest, idempotencyKey: `be22-build-policy-${maxAttempts}-${randomUUID()}` };
-      const accepted = await acceptExecutionRequest(policyRequest, { client, settings: { ...acceptanceSettings, buildMaxAttempts: maxAttempts } });
-      const policy = await client.buildJob.findUnique({ where: { executionId: accepted.executionId }, select: { retryBudget: true, retryPolicy: true } });
-      assert.equal(policy.retryBudget, maxAttempts - 1);
-      assert.deepEqual(policy.retryPolicy, { maxAttempts, policyVersion: 'integration-v1' });
+      await assert.rejects(acceptExecutionRequest(policyRequest, { client, settings: { ...acceptanceSettings, buildMaxAttempts: maxAttempts } }),
+        /INVALID_BUILD_RETRY_POLICY/);
     }
     assert.equal(await client.buildAttempt.count({ where: { buildJob: { executionId: submitAccepted.executionId }, generation: 1n } }), 1);
     assert.equal(await client.executionArtifact.count({ where: { executionId: submitAccepted.executionId, lifecycle: 'BUILDING' } }), 1);
@@ -3320,7 +3333,7 @@ test('BE-2.1 migrations preserve legacy data and enforce persistence primitives'
     assert.equal(replayAfterFlagOff.executionId, submitAccepted.executionId);
     assert.equal(replayAfterFlagOff.submissionId, submitAccepted.submissionId);
     assert.equal(replayAfterFlagOff.replayed, true);
-    await acceptExecutionRequest(submitRequest, { client, settings: { ...acceptanceSettings, buildMaxAttempts: 1 } });
+    await acceptExecutionRequest(submitRequest, { client, settings: { ...acceptanceSettings, buildMaxAttempts: 4 } });
     assert.deepEqual(await client.buildJob.findUnique({ where: { executionId: submitAccepted.executionId }, select: { retryBudget: true, retryPolicy: true } }), acceptedBuildPolicy,
       'replay and later policy configuration cannot rewrite the accepted Build retry policy');
     await assert.rejects(acceptExecutionRequest({ ...submitRequest, sourceCode: 'print(0)' }, { client, settings: { ...acceptanceSettings, canonicalEnabled: false } }),

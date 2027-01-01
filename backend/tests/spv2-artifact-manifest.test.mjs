@@ -111,6 +111,40 @@ test('SPV2 typed manifest rejects missing, malformed and mismatched type', async
   assert.equal(result.code, 'ARTIFACT_METADATA_MISMATCH');
 });
 
+test('SPV2 backend binds Node manifest identity and completion event to its durable expectation', async () => {
+  const { expected, manifest } = fixture(cases[6]);
+  const mismatches = [
+    ['executionId', { executionId: 'other-execution' }],
+    ['buildJobId', { buildJobId: 'other-job' }],
+    ['buildAttemptId', { buildAttemptId: 'other-attempt' }],
+    ['fencingGeneration', { fencingGeneration: '2' }],
+    ['artifactId', { artifactId: 'other-artifact' }],
+    ['artifactVersion', { artifactVersion: 2 }],
+    ['objectKey', { objectKey: 'other-payload' }],
+    ['language', { language: 'javascript' }],
+    ['platform', { platform: 'linux/arm64' }],
+    ['abiProfile', { abiProfile: 'other-node-abi' }],
+    ['toolchainDigest', { toolchainDigest: 'sha256:' + 'b'.repeat(64) }],
+    ['runtimeDigest', { runtimeDigest: 'sha256:' + 'c'.repeat(64) }],
+    ['completionEventId', { completionEventId: 'other-event' }],
+  ];
+
+  for (const [field, change] of mismatches) {
+    const { result, calls } = await verify(expected, { ...manifest, ...change });
+    assert.equal(result.ok, false, `${field} mismatch must fail closed`);
+    assert.equal(result.code, 'ARTIFACT_METADATA_MISMATCH', `${field} mismatch code`);
+    assert.deepEqual(calls, ['manifest'], `${field} mismatch must reject before reading payload`);
+  }
+
+  const { result, calls } = await verify(
+    { ...expected, expectedCompletionEventId: 'other-event' },
+    manifest,
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'ARTIFACT_METADATA_MISMATCH');
+  assert.deepEqual(calls, ['manifest']);
+});
+
 test('SPV2 typed manifest continues to verify actual payload checksum and size', async () => {
   const { expected, manifest } = fixture(cases[6]);
   const wrong = Buffer.alloc(payload.length, 0x61);

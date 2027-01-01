@@ -16,8 +16,9 @@ import grpc, { ServerCredentials, status } from '@grpc/grpc-js';
 import protoLoader from '@grpc/proto-loader';
 import { workerGatewayHandlers } from '../dist/src/grpc/worker-server.js';
 import { activateHostAgent, authorizeWorkspace, registerHostAgent, HostAgentError } from '../dist/src/services/host-agent/registration.service.js';
-import { issueHostLaunchGrant, consumeHostLaunchGrant } from '../dist/src/services/host-agent/launch-grant.service.js';
-import { reclaimExpiredBuildLeases } from '../dist/src/services/build/build-dispatcher.service.js';
+import { issueHostLaunchGrant, consumeHostLaunchGrant, settleHostLaunchGrant } from '../dist/src/services/host-agent/launch-grant.service.js';
+import { reclaimExpiredBuildLeases, refreshBuildSlotGauges } from '../dist/src/services/build/build-dispatcher.service.js';
+import { buildSlotCleanupFailuresTotal, buildSlotsClaimed, buildSlotsReclaimedTotal, buildSlotsReleasedTotal, buildSlotsReserved } from '../dist/src/monitoring/metrics.js';
 
 const image = 'sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1';
 const ids = { user: randomUUID(), problem: randomUUID() };
@@ -25,6 +26,10 @@ const sha = v => createHash('sha256').update(v).digest('hex');
 const docker = (...args) => execFileSync('docker', ['--context', 'desktop-linux', ...args], {encoding:'utf8', timeout:60000});
 const runId = process.env.ACCEPTANCE_RUN_ID;
 const marker = 'day2-reclaim';
+async function metricValue(metric, labels = {}) {
+  const data = await metric.get();
+  return data.values.find(v => Object.entries(labels).every(([key, value]) => v.labels[key] === value))?.value ?? 0;
+}
 test('Day 2 PostgreSQL Reclaim acceptance', {skip: process.env.RUN_POSTGRES_INTEGRATION !== 'true', timeout:240000}, async t => {
   assert.match(runId ?? '', /^[a-f0-9]{32}$/);
   assert.equal(process.env.DOCKER_CONTEXT,'desktop-linux');
@@ -143,6 +148,8 @@ test('Day 2 PostgreSQL Reclaim acceptance', {skip: process.env.RUN_POSTGRES_INTE
     async function issued(x,auth){return issueHostLaunchGrant(principal,{...x.common,requestId:'issue-'+x.attemptId,workspaceAuthorizationId:auth.authorizationId},grantSettings);}
     async function expire(x){assert.equal((await pool.query('UPDATE build_attempts SET "leaseUntil"=clock_timestamp()-interval \'1 second\' WHERE id=$1',[x.attemptId])).rowCount,1);}
     const reclaim=()=>reclaimExpiredBuildLeases(client,{limit:100});
+    const reclaimedMetric=()=>metricValue(buildSlotsReclaimedTotal);
+    const releasedMetric=()=>metricValue(buildSlotsReleasedTotal,{reason:'reclaim'});
     async function state(x){
       const [attempt,job,artifact,reservations,evidence,grants,commands]=await Promise.all([
         client.buildAttempt.findUniqueOrThrow({where:{id:x.attemptId}}),client.buildJob.findUniqueOrThrow({where:{id:x.buildJobId}}),
@@ -171,19 +178,35 @@ test('Day 2 PostgreSQL Reclaim acceptance', {skip: process.env.RUN_POSTGRES_INTE
     let baseline;
     await t.test('PG-02/12 claimed no-grant/no-authorization settles exact generation and releases once',async()=>{
       baseline=await claimed('no-grant');
+      const reclaimedBefore=await reclaimedMetric(),releasedBefore=await releasedMetric();
       const before=await state(baseline);assert.ok(before.attempt.launchGrantedAt);assert.equal(before.reservations[0].status,'CLAIMED');
       await expire(baseline);const r=await reclaim();noErrors(r);assert.equal(r.settledNoGrant,1);assert.equal(r.reservationsReleased,1);
+      assert.equal(await reclaimedMetric()-reclaimedBefore,1);assert.equal(await releasedMetric()-releasedBefore,1);
       settled(await state(baseline));
     });
     await t.test('PG-06 replay is a no-op for settled Attempt',async()=>{
-      assert.ok(baseline);const before=await state(baseline);const r=await reclaim();noErrors(r);
+      assert.ok(baseline);const before=await state(baseline),reclaimedBefore=await reclaimedMetric(),releasedBefore=await releasedMetric();const r=await reclaim();noErrors(r);
       assert.equal(r.reservationsReleased,0);assert.deepEqual(await state(baseline),before);
+      assert.equal(await reclaimedMetric(),reclaimedBefore);assert.equal(await releasedMetric(),releasedBefore);
     });
     await t.test('PG-03 authorization without Grant fails closed',async()=>{
       const x=await claimed('auth-only');await authorized(x);await expire(x);const r=await reclaim();noErrors(r);assert.equal(r.unresolved,1);
       const s=await state(x);assert.ok(s.attempt.fencedAt);assert.equal(s.attempt.settlementStatus,'UNRESOLVED');
       assert.equal(s.reservations[0].status,'CLAIMED');assert.equal(s.evidence.length,0);assert.equal(s.commands.length,0);
       const again=await reclaim();noErrors(again);assert.deepEqual(await state(x),s);
+    });
+    await t.test('PG-14 gauges refresh from durable PostgreSQL reservation state',async()=>{
+      const expected=await pool.query(`SELECT status::text AS status,count(*)::int AS count FROM execution_reservations WHERE pool='BUILD'::"WorkerPool" AND status IN ('RESERVED'::"ReservationStatus",'CLAIMED'::"ReservationStatus") GROUP BY status`);
+      const actual=Object.fromEntries(expected.rows.map(row=>[row.status,row.count]));
+      const refreshed=await refreshBuildSlotGauges(client);
+      assert.deepEqual(refreshed,{reserved:actual.RESERVED??0,claimed:actual.CLAIMED??0});
+      const reserved=await buildSlotsReserved.get(),claimedRows=await buildSlotsClaimed.get();
+      assert.equal(reserved.values[0].value,actual.RESERVED??0);assert.equal(claimedRows.values[0].value,actual.CLAIMED??0);
+      const failedRefresh=await refreshBuildSlotGauges({$queryRaw:async()=>{throw new Error('test-only temporary database outage');}});
+      assert.equal(failedRefresh,null);
+      assert.equal((await buildSlotsReserved.get()).values[0].value,actual.RESERVED??0,'failed refresh preserves last-known gauge');
+      const recovered=await refreshBuildSlotGauges(client);
+      assert.deepEqual(recovered,{reserved:actual.RESERVED??0,claimed:actual.CLAIMED??0},'later PostgreSQL refresh restores gauges from durable state');
     });
     for(const consume of [false,true]){
       await t.test(consume?'PG-05 consumed Grant requires cancellation':'PG-04 issued Grant requires cancellation',async()=>{
@@ -196,9 +219,10 @@ test('Day 2 PostgreSQL Reclaim acceptance', {skip: process.env.RUN_POSTGRES_INTE
       });
     }
     await t.test('PG-07 simultaneous reclaim calls release exactly once',async()=>{
-      const x=await claimed('concurrent-reclaim');await expire(x);
+      const x=await claimed('concurrent-reclaim'),reclaimedBefore=await reclaimedMetric(),releasedBefore=await releasedMetric();await expire(x);
       const results=await Promise.all([reclaim(),reclaim()]);results.forEach(noErrors);
       assert.equal(results.reduce((n,r)=>n+r.settledNoGrant,0),1);assert.equal(results.reduce((n,r)=>n+r.reservationsReleased,0),1);
+      assert.equal(await reclaimedMetric()-reclaimedBefore,1);assert.equal(await releasedMetric()-releasedBefore,1);
       settled(await state(x));
     });
     await t.test('PG-08 fresh grant issuance concurrent with expired-attempt reclaim is rejected',async()=>{
@@ -208,12 +232,36 @@ test('Day 2 PostgreSQL Reclaim acceptance', {skip: process.env.RUN_POSTGRES_INTE
       const s=await state(x);assert.equal(s.grants.length,0);assert.equal(s.attempt.settlementStatus,'UNRESOLVED');assert.equal(s.reservations[0].status,'CLAIMED');
     });
     await t.test('PG-09 injected reservation update failure rolls back reclaim atomically',async()=>{
-      const x=await claimed('rollback');await expire(x);const before=await state(x);
+      const x=await claimed('rollback');await expire(x);const before=await state(x),reclaimedBefore=await reclaimedMetric(),releasedBefore=await releasedMetric(),failuresBefore=await metricValue(buildSlotCleanupFailuresTotal,{stage:'reclaim'});
       await pool.query(`CREATE FUNCTION day2_test_fail_release() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW."buildAttemptId"='${x.attemptId}'::uuid AND NEW.status='RELEASED' THEN RAISE EXCEPTION 'DAY2_TEST_FORCED_RELEASE_FAILURE'; END IF; RETURN NEW; END $$;
         CREATE TRIGGER day2_test_fail_release BEFORE UPDATE ON execution_reservations FOR EACH ROW EXECUTE FUNCTION day2_test_fail_release();`);
-      try{const r=await reclaim();assert.equal(r.failed.length,1);assert.equal(r.failed[0].buildAttemptId,x.attemptId);assert.equal(r.reservationsReleased,0);assert.deepEqual(await state(x),before);}
+      try{const r=await reclaim();assert.equal(r.failed.length,1);assert.equal(r.failed[0].buildAttemptId,x.attemptId);assert.equal(r.reservationsReleased,0);assert.deepEqual(await state(x),before);assert.equal(await reclaimedMetric(),reclaimedBefore);assert.equal(await releasedMetric(),releasedBefore);assert.equal(await metricValue(buildSlotCleanupFailuresTotal,{stage:'reclaim'})-failuresBefore,1);}
       finally{await pool.query('DROP TRIGGER day2_test_fail_release ON execution_reservations; DROP FUNCTION day2_test_fail_release();');}
-      noErrors(await reclaim());settled(await state(x));
+      noErrors(await reclaim());assert.equal(await reclaimedMetric()-reclaimedBefore,1);assert.equal(await releasedMetric()-releasedBefore,1);settled(await state(x));
+    });
+
+    await t.test('PG-13 actual grant settlement commits once, replays safely, rejects conflicts, and records only committed releases',async()=>{
+      const x=await claimed('direct-settlement'),auth=await authorized(x),grant=await issued(x,auth);
+      const consumeInput={requestId:'consume-'+x.attemptId,agentInstanceId,hostBootId,fencingEpoch:'1',workspaceAuthorizationId:auth.authorizationId,executionId:x.executionId,buildJobId:x.buildJobId,buildAttemptId:x.attemptId,generation:'1',workspaceId:auth.workspaceId,permitDigestHex:grant.permit.digestHex};
+      await consumeHostLaunchGrant(principal,grant.grantId,consumeInput,grantSettings);
+      const releasedBefore=await metricValue(buildSlotsReleasedTotal,{reason:'settle'});
+      const settleInput={agentInstanceId,hostBootId,fencingEpoch:'1',evidenceDigestHex:'c'.repeat(64),evidenceReference:'day2-direct-settlement:'+x.attemptId,releaseReason:'BUILD_COMPLETE'};
+      const before=await state(x);
+      await pool.query(`CREATE FUNCTION day2_test_fail_settle_release() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW."buildAttemptId"='${x.attemptId}'::uuid AND NEW.status='RELEASED' THEN RAISE EXCEPTION 'DAY2_TEST_FORCED_SETTLEMENT_RELEASE_FAILURE'; END IF; RETURN NEW; END $$;
+        CREATE TRIGGER day2_test_fail_settle_release BEFORE UPDATE ON execution_reservations FOR EACH ROW EXECUTE FUNCTION day2_test_fail_settle_release();`);
+      try{
+        await assert.rejects(settleHostLaunchGrant(principal,grant.grantId,settleInput,grantSettings));
+        assert.deepEqual(await state(x),before);
+        assert.equal(await metricValue(buildSlotsReleasedTotal,{reason:'settle'}),releasedBefore);
+      }finally{await pool.query('DROP TRIGGER day2_test_fail_settle_release ON execution_reservations; DROP FUNCTION day2_test_fail_settle_release();');}
+      const settledResult=await settleHostLaunchGrant(principal,grant.grantId,settleInput,grantSettings);
+      assert.equal(settledResult.status,'SETTLED');assert.equal(settledResult.replayed,false);
+      const after=await state(x);assert.equal(after.attempt.settlementStatus,'SETTLED');assert.equal(after.reservations[0].status,'RELEASED');assert.equal(after.grants[0].status,'SETTLED');assert.equal(after.evidence.length,1);
+      assert.equal(await metricValue(buildSlotsReleasedTotal,{reason:'settle'})-releasedBefore,1);
+      const replay=await settleHostLaunchGrant(principal,grant.grantId,settleInput,grantSettings);
+      assert.equal(replay.replayed,true);assert.equal(await metricValue(buildSlotsReleasedTotal,{reason:'settle'})-releasedBefore,1);
+      await assert.rejects(settleHostLaunchGrant(principal,grant.grantId,{...settleInput,fencingEpoch:'2'},grantSettings),e=>e instanceof HostAgentError&&e.code==='GRANT_AUTHORITY_MISMATCH');
+      assert.equal(await metricValue(buildSlotsReleasedTotal,{reason:'settle'})-releasedBefore,1);
     });
     await t.test('PG-10A fenced worker cannot renew lease',async()=>{
       const x=await claimed('stale-renew');await expire(x);noErrors(await reclaim());settled(await state(x));

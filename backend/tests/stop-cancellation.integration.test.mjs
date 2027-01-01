@@ -14,6 +14,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import pg from 'pg';
 import grpc, { ServerCredentials } from '@grpc/grpc-js';
 import protoLoader from '@grpc/proto-loader';
+import { buildSlotsReleasedTotal } from '../dist/src/monitoring/metrics.js';
 
 
 const image = 'sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1';
@@ -22,6 +23,10 @@ const sha = v => createHash('sha256').update(v).digest('hex');
 const docker = (...args) => execFileSync('docker', ['--context', 'desktop-linux', ...args], {encoding:'utf8', timeout:60000});
 const runId = process.env.ACCEPTANCE_RUN_ID;
 const marker = 'day2-cancellation';
+async function releasedMetric(reason = 'parent_cancel') {
+  const data = await buildSlotsReleasedTotal.get();
+  return data.values.find(v => v.labels.reason === reason)?.value ?? 0;
+}
 test('Day 2 PostgreSQL Stop/Cancellation acceptance', {skip: process.env.RUN_POSTGRES_INTEGRATION !== 'true', timeout:240000}, async t => {
   assert.match(runId ?? '', /^[a-f0-9]{32}$/);
   assert.equal(process.env.DOCKER_CONTEXT,'desktop-linux');
@@ -285,6 +290,7 @@ test('Day 2 PostgreSQL Stop/Cancellation acceptance', {skip: process.env.RUN_POS
       assert.deepEqual(await state(x),done);
     });
     await t.test('STOP-04 queued unclaimed attempt blocks fresh claim and settles without reservation',async()=>{
+      const metricBefore=await releasedMetric();
       const x=await createFixture('before-claim');await stop(x);
       const response=await claim(x,'before-claim');
       assert.equal(response.disposition,'GATE_CLOSED');assert.equal(response.safeErrorCode,'PARENT_GATE_CLOSED');
@@ -293,8 +299,10 @@ test('Day 2 PostgreSQL Stop/Cancellation acceptance', {skip: process.env.RUN_POS
       const s=await state(x);cancelledNoGrant(s,x,false);
       assert.equal(s.attempt.launchGrantedAt,null);assert.equal(s.attempt.leaseUntil,null);
       await expectFinal(x,'CANCELLED','SETTLED');
+      assert.equal(await releasedMetric(),metricBefore,'pre-claim cancellation does not claim a capacity release');
     });
     await t.test('STOP-05 claimed no-grant attempt settles and releases exact reservation',async()=>{
+      const metricBefore=await releasedMetric();
       const x=await claimed('claimed-no-grant');
       const before=await state(x);assert.equal(before.reservations[0].status,'CLAIMED');
       assert.ok(before.attempt.launchGrantedAt);
@@ -306,6 +314,7 @@ test('Day 2 PostgreSQL Stop/Cancellation acceptance', {skip: process.env.RUN_POS
       const replay=await claim(x,'claimed-no-grant-replay');
       assert.equal(replay.disposition,'GATE_CLOSED');assert.equal(replay.leaseToken,'');
       assert.deepEqual(await state(x),s);
+      assert.equal(await releasedMetric()-metricBefore,1,'claimed cancellation records one committed parent_cancel release');
     });
     for(const wasConsumed of [false,true]){
       await t.test(wasConsumed?'STOP-06B consumed grant retains resources and creates CANCEL_BUILD once':
@@ -342,6 +351,7 @@ test('Day 2 PostgreSQL Stop/Cancellation acceptance', {skip: process.env.RUN_POS
       });
     }
     await t.test('STOP-07 authorization without grant fails closed and retains reservation',async()=>{
+      const metricBefore=await releasedMetric();
       const x=await claimed('authorized-no-grant');await authorized(x);
       await stop(x);const r=await consumeOK();assert.equal(r.unresolved,1);
       const s=await state(x);
@@ -355,8 +365,10 @@ test('Day 2 PostgreSQL Stop/Cancellation acceptance', {skip: process.env.RUN_POS
       assert.equal(observed.job.status,'RUNNING');
       assert.equal(observed.parent.status,'STOPPING');assert.equal(observed.final,null);
       assert.equal(observed.reservations[0].status,'CLAIMED');
+      assert.equal(await releasedMetric(),metricBefore,'unresolved cancellation does not record release');
     });
     await t.test('STOP-08 simultaneous Stop and mTLS Claim serialize without leaking a slot',async()=>{
+      const metricBefore=await releasedMetric();
       const x=await createFixture('stop-claim-race');
       const [s,c]=await Promise.all([stop(x),claim(x,'stop-claim-race')]);
       assert.equal(s.closed,true);
@@ -366,9 +378,11 @@ test('Day 2 PostgreSQL Stop/Cancellation acceptance', {skip: process.env.RUN_POS
       await expectFinal(x,'CANCELLED','SETTLED');
       const again=await claim(x,'after-race');assert.equal(again.disposition,'GATE_CLOSED');
       assert.equal(again.leaseToken,'');
+      assert.equal(await releasedMetric()-metricBefore,hadClaim?1:0,'release metric follows the committed claim winner');
       t.diagnostic('STOP_CLAIM_RACE_WINNER='+ (hadClaim?'CLAIM':'STOP'));
     });
     await t.test('STOP-09 two consumers and duplicate cancellation event release exactly once',async()=>{
+      const metricBefore=await releasedMetric();
       const x=await claimed('consumer-replay');await stop(x);
       const results=await Promise.all([consume(),consume()]);
       for(const r of results)assert.deepEqual(r.failed,[]);
@@ -391,6 +405,7 @@ test('Day 2 PostgreSQL Stop/Cancellation acceptance', {skip: process.env.RUN_POS
       assert.ok(after.events.find(e=>e.id===duplicate.id).acknowledgedAt);
       assert.equal(eventsOf(after,'PARENT_CANCELLATION_REQUESTED').length,2);
       await expectFinal(x,'CANCELLED','SETTLED');
+      assert.equal(await releasedMetric()-metricBefore,1,'concurrent consumer and duplicate event record one committed release');
     });
     await t.test('STOP-10 parent finalization waits for real cancellation settlement, then commits once',async()=>{
       const x=await claimed('finalize-once');await stop(x);
