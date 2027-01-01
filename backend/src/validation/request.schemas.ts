@@ -1,3 +1,4 @@
+import { buildLanguages } from '../services/build/language-profile-registry.js';
 import { z } from 'zod';
 
 const uuid = z.uuid();
@@ -11,7 +12,7 @@ const sourceCode = z.string().refine(value => value.trim().length > 0, 'Mã ngu�
   .refine(value => Buffer.byteLength(value, 'utf8') <= 65536, 'Mã nguồn tối đa 64 KiB');
 const inputText = z.string().refine(value => Buffer.byteLength(value, 'utf8') <= 65536, 'Nội dung tối đa 64 KiB');
 const legacyLanguage = z.enum(['python', 'cpp']);
-const language = z.enum(['python', 'cpp', 'c']);
+const language = z.enum(buildLanguages);
 const optionalProblemId = uuid.nullish();
 
 export const idParams = z.object({ id: uuid });

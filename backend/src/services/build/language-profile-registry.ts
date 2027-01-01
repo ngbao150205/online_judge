@@ -1,5 +1,6 @@
-// Trusted backend catalog. Planned profiles cannot be used for admission,
-// queue publication or claim until their complete worker contract is enabled.
+// The catalog resolves persisted identities independently of admission rollout.
+export const buildLanguages = ['c', 'cpp', 'python', 'javascript', 'typescript'] as const;
+export type BuildLanguage = typeof buildLanguages[number];
 const profiles = [
   { language: 'cpp', platform: 'linux/amd64', imageProfile: 'linux-amd64-cpp-gcc14', abiProfile: 'gcc-14-linux-amd64', capability: 'cpp.gcc14', digestSetting: 'cppImageDigest', artifactType: 'elf_binary', enabled: true },
   { language: 'cpp', platform: 'linux/arm64', imageProfile: 'linux-arm64-cpp-gcc14', abiProfile: 'gcc-14-linux-arm64', capability: 'cpp.gcc14', digestSetting: 'cppImageDigest', artifactType: 'elf_binary', enabled: true },
@@ -16,6 +17,18 @@ export type ActiveBuildProfile = Extract<RegisteredBuildProfile, { enabled: true
 export function findRegisteredBuildProfile(language: string, platform: string): RegisteredBuildProfile | undefined {
   const profile = profiles.find(p => p.language === language && p.platform === platform);
   return profile ? { ...profile } : undefined;
+}
+
+export function findRegisteredBuildProfileByName(language: string, imageProfile: string): RegisteredBuildProfile | undefined {
+  const profile = profiles.find(p => p.language === language && p.imageProfile === imageProfile);
+  return profile ? { ...profile } : undefined;
+}
+
+export function findAdmissibleBuildProfile(language: string, platform: string, nodeBuildsEnabled = false): RegisteredBuildProfile | undefined {
+  if (platform !== 'linux/amd64') return undefined;
+  const profile = findRegisteredBuildProfile(language, platform);
+  if (profile?.artifactType === 'node_bundle') return nodeBuildsEnabled ? profile : undefined;
+  return profile?.enabled ? profile : undefined;
 }
 
 export function findActiveBuildProfile(language: string, platform: string): ActiveBuildProfile | undefined {

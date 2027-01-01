@@ -1,3 +1,4 @@
+import type { BuildLanguage } from './language-profile-registry.js';
 import { SendMessageCommand } from '@aws-sdk/client-sqs';
 import { sqsClient } from '../../config/sqs.js';
 
@@ -14,7 +15,7 @@ export interface BuildCommandEnvelope {
   fencingGeneration: string;
   sourceRef: string;
   sourceDigest: string;
-  language: 'cpp' | 'python' | 'c';
+  language: BuildLanguage;
   targetPlatform: 'linux/amd64' | 'linux/arm64';
   toolchainProfile: string;
   limits: Record<string, unknown>;

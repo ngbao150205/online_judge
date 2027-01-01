@@ -5,7 +5,7 @@ import { status } from '@grpc/grpc-js';
 import prisma from '../../config/db.js';
 import { authenticatedCertificate, canonicalWorkerUri, certificateFingerprint, certificateWorkerUri } from '../../grpc/worker-auth.js';
 import type { ArtifactStorageService } from './artifact-storage.service.js';
-import { findActiveBuildProfileByName, isActiveBuildLanguage } from './language-profile-registry.js';
+import { findRegisteredBuildProfileByName } from './language-profile-registry.js';
 import type { ConnectionMetadata } from '../../grpc/worker-types.js';
 import {
   assertCurrentBuildAttempt,
@@ -211,7 +211,7 @@ function resourceObject(value: unknown): Record<string, unknown> {
 }
 
 export function requiredBuildCapability(language: string, profile: string): string {
-  const registered = findActiveBuildProfileByName(language, profile);
+  const registered = findRegisteredBuildProfileByName(language, profile);
   if (registered) return registered.capability;
   return fail(status.FAILED_PRECONDITION, 'BUILD_TOOLCHAIN_PROFILE_UNSUPPORTED');
 }
@@ -588,8 +588,9 @@ export async function fetchBuildInput(raw: unknown, call: Parameters<typeof auth
       const { parent, job, attempt } = await validateLockedBuildLease(tx, settings, rows, {
         workerId: conn.workerId, workerBootId: conn.bootId, generation, leaseId, token: request.leaseToken,
       });
-      if (job.profile !== parent.targetProfile || !isActiveBuildLanguage(parent.language)) {
-        fail(status.FAILED_PRECONDITION, 'BUILD_SNAPSHOT_INCONSISTENT');
+      const profile = findRegisteredBuildProfileByName(parent.language, parent.targetProfile);
+      if (job.profile !== parent.targetProfile || !profile) {
+        return fail(status.FAILED_PRECONDITION, 'BUILD_SNAPSHOT_INCONSISTENT');
       }
       const artifactRows = await tx.$queryRaw<Array<{
         id: string; executionId: string; buildAttemptId: string; version: number; objectKey: string; manifestKey: string;
@@ -601,7 +602,9 @@ export async function fetchBuildInput(raw: unknown, call: Parameters<typeof auth
       `);
       const artifact = artifactRows[0];
       if (!artifact || artifact.language !== parent.language) fail(status.FAILED_PRECONDITION, 'BUILD_ARTIFACT_SNAPSHOT_MISSING');
-      if (parent.language === 'c' && (parent.targetProfile !== 'linux-amd64-c-gcc14' || artifact.platform !== 'linux/amd64' || artifact.abiProfile !== 'gcc-14-linux-amd64')) {
+      if (artifact.platform !== profile.platform || artifact.abiProfile !== profile.abiProfile ||
+        (profile.artifactType === 'node_bundle' &&
+          (!/^sha256:[a-f0-9]{64}$/.test(artifact.toolchainDigest) || artifact.runtimeDigest !== artifact.toolchainDigest))) {
         fail(status.FAILED_PRECONDITION, 'BUILD_SNAPSHOT_INCONSISTENT');
       }
       const sourceBytes = Buffer.from(parent.sourceCode, 'utf8');

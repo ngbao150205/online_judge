@@ -68,6 +68,7 @@ const environmentSchema = z.object({
   EXECUTION_CPP_IMAGE_DIGEST: optionalText,
   EXECUTION_PYTHON_IMAGE_DIGEST: optionalText,
   EXECUTION_NODE_IMAGE_DIGEST: optionalText,
+  EXECUTION_NODE_BUILDS_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
   EXECUTION_TARGET_PLATFORM: z.enum(['linux/amd64', 'linux/arm64']).default('linux/amd64'),
   SQS_QUEUE_URL: optionalUrl, RESULT_QUEUE_URL: optionalUrl,
   SQS_ENDPOINT_URL: optionalUrl,
@@ -167,6 +168,9 @@ export function readEnvironment(input: NodeJS.ProcessEnv = process.env) {
     if (digest !== undefined && !/^sha256:[a-f0-9]{64}$/.test(digest)) {
       throw new Error(`Cấu hình môi trường không hợp lệ: ${key}`);
     }
+  }
+  if (parsed.data.EXECUTION_NODE_BUILDS_ENABLED && !parsed.data.EXECUTION_NODE_IMAGE_DIGEST) {
+    throw new Error('Cấu hình môi trường không hợp lệ: EXECUTION_NODE_IMAGE_DIGEST');
   }
   if (Boolean(parsed.data.ARTIFACT_STORAGE_ACCESS_KEY_ID) !== Boolean(parsed.data.ARTIFACT_STORAGE_SECRET_ACCESS_KEY)) {
     throw new Error('Cấu hình môi trường không hợp lệ: ARTIFACT_STORAGE_ACCESS_KEY_ID');

@@ -4,7 +4,8 @@ import type { PrismaClient, RequestType } from '@prisma/client';
 import prisma from '../../config/db.js';
 import { env } from '../../config/env.js';
 import { AppError } from '../../errors/app-error.js';
-import { findActiveBuildProfile, isActiveBuildLanguage } from '../build/language-profile-registry.js';
+import { buildLanguages, findActiveBuildProfile, findAdmissibleBuildProfile } from '../build/language-profile-registry.js';
+import type { BuildLanguage } from '../build/language-profile-registry.js';
 import { acceptRequestReceipt, enqueueExecutionOutbox, findRequestReceipt, withExecutionTransaction } from '../../persistence/execution-persistence.js';
 
 const MAX_EXECUTION_SNAPSHOT_TESTCASES = 1000;
@@ -14,7 +15,7 @@ export type AcceptedExecutionInput = {
   ownerId: string;
   idempotencyKey: string;
   problemId?: string | null;
-  language: 'python' | 'cpp' | 'c';
+  language: BuildLanguage;
   sourceCode: string;
   customInput?: unknown;
 };
@@ -30,6 +31,7 @@ export type AcceptanceSettings = {
   cppImageDigest?: string;
   pythonImageDigest?: string;
   nodeImageDigest?: string;
+  nodeBuildsEnabled?: boolean;
   buildMaxAttempts: number;
   targetPlatform?: 'linux/amd64' | 'linux/arm64';
 };
@@ -63,6 +65,7 @@ const defaultSettings = (
   cppImageDigest: env.EXECUTION_CPP_IMAGE_DIGEST,
   pythonImageDigest: env.EXECUTION_PYTHON_IMAGE_DIGEST,
   nodeImageDigest: env.EXECUTION_NODE_IMAGE_DIGEST,
+  nodeBuildsEnabled: env.EXECUTION_NODE_BUILDS_ENABLED,
   buildMaxAttempts: env.EXECUTION_BUILD_MAX_ATTEMPTS,
   targetPlatform: env.EXECUTION_TARGET_PLATFORM,
 });
@@ -84,7 +87,7 @@ function validateInput(input: AcceptedExecutionInput) {
   if (!['PLAYGROUND', 'PROBLEM_TRIAL', 'PROBLEM_SUBMIT'].includes(input.type)) {
     throw new AppError(400, 'Loại thực thi không hợp lệ', 'INVALID_EXECUTION_TYPE');
   }
-  if (!isActiveBuildLanguage(input.language)) throw new AppError(400, 'Ngôn ngữ không được hỗ trợ', 'INVALID_LANGUAGE');
+  if (!buildLanguages.includes(input.language)) throw new AppError(400, 'Ngôn ngữ không được hỗ trợ', 'INVALID_LANGUAGE');
   if (!input.sourceCode.trim()) throw new AppError(400, 'Mã nguồn không được để trống', 'INVALID_SOURCE');
   if (Buffer.byteLength(input.sourceCode, 'utf8') > 65536) throw new AppError(413, 'Mã nguồn vượt giới hạn 64 KiB', 'SOURCE_TOO_LARGE');
   if (!input.idempotencyKey || Buffer.byteLength(input.idempotencyKey, 'utf8') > 200 || /[^\x21-\x7e]/.test(input.idempotencyKey)) {
@@ -96,28 +99,24 @@ function validateInput(input: AcceptedExecutionInput) {
   if (input.type !== 'PLAYGROUND' && !input.problemId) throw new AppError(400, 'Thiếu problemId', 'INVALID_PROBLEM');
 }
 
-export function selectedImageDigest(input: Pick<AcceptedExecutionInput, 'language'>, settings: Pick<AcceptanceSettings, 'cppImageDigest' | 'pythonImageDigest' | 'nodeImageDigest' | 'targetPlatform'>) {
-  const profile = findActiveBuildProfile(input.language, settings.targetPlatform ?? 'linux/amd64');
+export function selectedImageDigest(input: Pick<AcceptedExecutionInput, 'language'>, settings: Pick<AcceptanceSettings, 'cppImageDigest' | 'pythonImageDigest' | 'nodeImageDigest' | 'nodeBuildsEnabled' | 'targetPlatform'>) {
+  return selectNewBuildPlan(input.language, settings).toolchainDigest;
+}
+
+export function selectNewBuildPlan(language: string, settings: Pick<AcceptanceSettings, 'cppImageDigest' | 'pythonImageDigest' | 'nodeImageDigest' | 'nodeBuildsEnabled' | 'targetPlatform'>) {
+  const profile = findAdmissibleBuildProfile(language, settings.targetPlatform ?? 'linux/amd64', settings.nodeBuildsEnabled);
   if (!profile) throw new AppError(400, 'Ngôn ngữ execution chưa được hỗ trợ', 'EXECUTION_LANGUAGE_UNSUPPORTED');
   const value = settings[profile.digestSetting];
   if (!value || !/^sha256:[a-f0-9]{64}$/.test(value)) {
     throw new AppError(503, 'Toolchain của execution chưa được pin bằng image digest', 'EXECUTION_TOOLCHAIN_NOT_CONFIGURED');
   }
-  return value;
+  return { targetPlatform: 'linux/amd64' as const, imageProfile: profile.imageProfile, abiProfile: profile.abiProfile, toolchainDigest: value };
 }
 
 export function resolveLanguageProfiles(language: string, targetArch: 'amd64' | 'arm64') {
   const profile = findActiveBuildProfile(language, `linux/${targetArch}`);
   if (!profile) throw new AppError(400, 'Ngôn ngữ execution chưa được hỗ trợ', 'EXECUTION_LANGUAGE_UNSUPPORTED');
   return { imageProfile: profile.imageProfile, abiProfile: profile.abiProfile };
-}
-
-function resolveTargetPlatform(settings: AcceptanceSettings): 'linux/amd64' | 'linux/arm64' {
-  const value = settings.targetPlatform ?? 'linux/amd64';
-  if (value !== 'linux/amd64' && value !== 'linux/arm64') {
-    throw new AppError(500, 'Platform mục tiêu của execution không hợp lệ', 'INVALID_TARGET_PLATFORM');
-  }
-  return value;
 }
 
 function parseWorkValue(value: Prisma.JsonValue | null | undefined, key: string): number {
@@ -291,10 +290,8 @@ export async function acceptExecutionRequest(
   }
   if (!settings.canonicalEnabled) throw new AppError(503, 'Execution canonical chưa được bật cho loại request này', 'CANONICAL_EXECUTION_DISABLED');
 
-  const toolchainDigest = selectedImageDigest(input, settings);
-  const targetPlatform = resolveTargetPlatform(settings);
-  const targetArch = targetPlatform === 'linux/arm64' ? 'arm64' : 'amd64';
-  const { imageProfile, abiProfile } = resolveLanguageProfiles(input.language, targetArch);
+  const { toolchainDigest, targetPlatform, imageProfile, abiProfile } = selectNewBuildPlan(input.language, settings);
+  if (settings.buildMaxAttempts !== 1) throw new Error('INVALID_BUILD_RETRY_POLICY');
   return withExecutionTransaction(client, async tx => {
     const executionId = randomUUID();
     const receipt = await acceptRequestReceipt(tx, {
@@ -368,8 +365,7 @@ export async function acceptExecutionRequest(
     const objectKey = `artifacts/${executionId}/build-attempts/${buildAttemptId}/artifact.bin`;
     const manifestKey = `artifacts/${executionId}/build-attempts/${buildAttemptId}/manifest.json`;
     const maxAttempts = settings.buildMaxAttempts;
-    if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1) throw new Error('INVALID_BUILD_RETRY_POLICY');
-    const retryBudget = maxAttempts - 1;
+    const retryBudget = 0;
     await tx.buildJob.create({ data: {
       // The BuildRequested outbox intent is committed in this same transaction;
       // the approved state machine therefore starts the durable job in QUEUED.

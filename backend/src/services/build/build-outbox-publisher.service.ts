@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { PrismaClient } from '@prisma/client';
 import { z } from 'zod';
-import { findActiveBuildProfile } from './language-profile-registry.js';
+import { buildLanguages, findRegisteredBuildProfile } from './language-profile-registry.js';
 import {
   BuildCommandPermanentError,
   MAX_BUILD_COMMAND_BYTES,
@@ -109,7 +109,7 @@ const buildRequestedPayloadSchema = z.object({
   fencingGeneration: z.string().regex(POSITIVE_INT_STR_RE),
   sourceRef: z.string().min(1).max(256).regex(NO_CTRL_RE),
   sourceDigest: z.string().regex(SHA256_HEX_RE),
-  language: z.enum(['cpp', 'python', 'c']),
+  language: z.enum(buildLanguages),
   targetPlatform: z.enum(['linux/amd64', 'linux/arm64']),
   toolchainProfile: z.string().min(1).max(128).regex(NO_CTRL_RE),
   limits: z.record(z.string(), z.unknown()),
@@ -157,7 +157,7 @@ export function evaluateOutboxCandidate(
   }
 
   const payload = parsed.data;
-  const profile = findActiveBuildProfile(payload.language, payload.targetPlatform);
+  const profile = findRegisteredBuildProfile(payload.language, payload.targetPlatform);
   if (!profile || profile.imageProfile !== payload.toolchainProfile) {
     return { kind: 'cancel', reason: 'INVALID_OUTBOX_PAYLOAD' };
   }
