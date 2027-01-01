@@ -74,9 +74,7 @@ func ReconcileStartup(ctx context.Context, j *Journal, cfg ReconcileConfig) (Pen
 		if _, blocked := blockedWorkspaces[ws.WorkspaceID]; blocked {
 			continue
 		}
-		if ws.QuotaPolicy == "BTRFS_QGROUP" && cfg.ScratchProvider != nil &&
-			ws.LocalPath != "" && ws.DaemonPath != "" && ws.ScratchQgroup != "" &&
-			ws.QuotaEnforced && ws.EffectiveLimitBytes > 0 {
+		if cfg.ScratchProvider != nil && isRecoverableBtrfsScratchWorkspace(ws) {
 			owner := attemptOwnerKey{
 				workerID:       ws.WorkerID,
 				executionID:    ws.ExecutionID,
@@ -114,6 +112,15 @@ func ReconcileStartup(ctx context.Context, j *Journal, cfg ReconcileConfig) (Pen
 	}
 	rem, _ := j.ReconciliationPending(ctx)
 	return rem, nil
+}
+
+func isRecoverableBtrfsScratchWorkspace(ws JournalWorkspace) bool {
+	return (ws.QuotaPolicy == "BTRFS_QGROUP" || ws.QuotaPolicy == "default") &&
+		ws.LocalPath != "" &&
+		ws.DaemonPath != "" &&
+		ws.ScratchQgroup != "" &&
+		ws.QuotaEnforced &&
+		ws.EffectiveLimitBytes > 0
 }
 
 // DescribePending formats a concise summary for startup logs.

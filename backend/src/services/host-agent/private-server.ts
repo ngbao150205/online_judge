@@ -48,6 +48,7 @@ const commandAckSchema = z.object({
 const commandSettlementReportSchema = z.object({
   agentInstanceId: CANONICAL_UUID, hostBootId: CANONICAL_UUID, fencingEpoch: POSITIVE_DECIMAL,
   evidenceDigestHex: HEX256, evidenceReference: OPAQUE.optional(),
+  resourceCleanupVerified: z.boolean().optional(),
 }).strict();
 const grantSettleSchema = z.object({
   agentInstanceId: CANONICAL_UUID, hostBootId: CANONICAL_UUID, fencingEpoch: POSITIVE_DECIMAL,

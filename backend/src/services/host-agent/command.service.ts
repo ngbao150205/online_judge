@@ -21,6 +21,7 @@ export type SettlementReportInput = {
   fencingEpoch: string;
   evidenceDigestHex: string;
   evidenceReference?: string;
+  resourceCleanupVerified?: boolean;
 };
 
 export type SettleCommandInput = {
@@ -49,6 +50,7 @@ type CommandRow = {
   settledAt: Date | null;
   evidenceDigest: Uint8Array | null;
   evidenceReference: string | null;
+  resourceCleanupVerified?: boolean | null;
   stateVersion: bigint;
 };
 
@@ -308,7 +310,8 @@ export async function reportHostAgentCommandSettlement(
              "commandType"::text AS "commandType", "cancellationId",
              "cancellationReason"::text AS "cancellationReason",
              status::text AS status, "deliveryCount", "lastDeliveredAt", "acknowledgedAt",
-             "settlementReportedAt", "settledAt", "evidenceDigest", "evidenceReference", "stateVersion"
+             "settlementReportedAt", "settledAt", "evidenceDigest", "evidenceReference",
+             "resourceCleanupVerified", "stateVersion"
       FROM host_agent_commands
       WHERE "commandId" = ${commandId}::uuid
         AND "hostId" = ${principal.hostId}
@@ -317,11 +320,16 @@ export async function reportHostAgentCommandSettlement(
 
     if (!row) fail(404, 'COMMAND_NOT_FOUND');
 
+    if (input.resourceCleanupVerified === false) {
+      fail(409, 'SETTLEMENT_CLEANUP_NOT_VERIFIED');
+    }
+
     if (row.status === 'SETTLEMENT_REPORTED' || row.status === 'SETTLED') {
       const sameDigest = row.evidenceDigest !== null
         && Buffer.from(row.evidenceDigest).equals(evidenceDigest);
       const sameRef = row.evidenceReference === evidenceReference;
-      if (!sameDigest || !sameRef) fail(409, 'SETTLEMENT_EVIDENCE_CONFLICT');
+      const sameCleanup = (row.resourceCleanupVerified ?? null) === (input.resourceCleanupVerified ?? null);
+      if (!sameDigest || !sameRef || !sameCleanup) fail(409, 'SETTLEMENT_EVIDENCE_CONFLICT');
       return {
         commandId: row.commandId,
         grantId: row.grantId,
@@ -334,6 +342,7 @@ export async function reportHostAgentCommandSettlement(
     }
 
     if (row.status !== 'ACKNOWLEDGED') fail(409, 'COMMAND_NOT_ACKNOWLEDGED');
+    if (input.resourceCleanupVerified !== true) fail(409, 'SETTLEMENT_CLEANUP_NOT_VERIFIED');
 
     const updated = (await tx.$queryRaw<Array<{
       status: string;
@@ -345,6 +354,7 @@ export async function reportHostAgentCommandSettlement(
           "settlementReportedAt" = ${now},
           "evidenceDigest" = ${evidenceDigest},
           "evidenceReference" = ${evidenceReference},
+          "resourceCleanupVerified" = true,
           "stateVersion" = "stateVersion" + 1,
           "updatedAt" = ${now}
       WHERE "commandId" = ${commandId}::uuid

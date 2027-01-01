@@ -1343,14 +1343,33 @@ test('BE-2.1 migrations preserve legacy data and enforce persistence primitives'
         ...staleAuth,
         evidenceDigestHex,
         evidenceReference,
+        resourceCleanupVerified: true,
       });
       assert.equal(staleReport.status, 409, 'stale agent cannot report settlement');
       assert.equal(staleReport.body.error, 'STALE_AGENT_INSTANCE');
+
+      const missingCleanupReport = await hostApiPost('host-agent', reportPath, {
+        ...callerAuth,
+        evidenceDigestHex,
+        evidenceReference,
+      });
+      assert.equal(missingCleanupReport.status, 409, 'missing resourceCleanupVerified is rejected');
+      assert.equal(missingCleanupReport.body.error, 'SETTLEMENT_CLEANUP_NOT_VERIFIED');
+
+      const falseCleanupReport = await hostApiPost('host-agent', reportPath, {
+        ...callerAuth,
+        evidenceDigestHex,
+        evidenceReference,
+        resourceCleanupVerified: false,
+      });
+      assert.equal(falseCleanupReport.status, 409, 'false resourceCleanupVerified is rejected');
+      assert.equal(falseCleanupReport.body.error, 'SETTLEMENT_CLEANUP_NOT_VERIFIED');
 
       const firstReport = await hostApiPost('host-agent', reportPath, {
         ...callerAuth,
         evidenceDigestHex,
         evidenceReference,
+        resourceCleanupVerified: true,
       });
       assert.equal(firstReport.status, 200, 'active agent reports CANCEL_BUILD settlement');
       assert.equal(firstReport.body.data.status, 'SETTLEMENT_REPORTED');
@@ -1362,6 +1381,7 @@ test('BE-2.1 migrations preserve legacy data and enforce persistence primitives'
         ...callerAuth,
         evidenceDigestHex,
         evidenceReference,
+        resourceCleanupVerified: true,
       });
       assert.equal(replayReport.status, 200, 'duplicate settlement-report with identical evidence is idempotent');
       assert.equal(replayReport.body.data.status, 'SETTLEMENT_REPORTED');
@@ -1372,18 +1392,20 @@ test('BE-2.1 migrations preserve legacy data and enforce persistence primitives'
         ...callerAuth,
         evidenceDigestHex: conflictDigestHex,
         evidenceReference,
+        resourceCleanupVerified: true,
       });
       assert.equal(conflictReport.status, 409, 'conflicting evidence digest is rejected');
       assert.equal(conflictReport.body.error, 'SETTLEMENT_EVIDENCE_CONFLICT');
 
       const persisted = (await pool.query(
-        'SELECT status::text AS status, encode("evidenceDigest", \'hex\') AS "digestHex", "evidenceReference", "settlementReportedAt" IS NOT NULL AS "hasReportedAt" FROM host_agent_commands WHERE "commandId" = $1::uuid',
+        'SELECT status::text AS status, encode("evidenceDigest", \'hex\') AS "digestHex", "evidenceReference", "resourceCleanupVerified", "settlementReportedAt" IS NOT NULL AS "hasReportedAt" FROM host_agent_commands WHERE "commandId" = $1::uuid',
         [cmdRow.commandId],
       )).rows[0];
       assert.deepEqual(persisted, {
         status: 'SETTLEMENT_REPORTED',
         digestHex: evidenceDigestHex,
         evidenceReference,
+        resourceCleanupVerified: true,
         hasReportedAt: true,
       });
 

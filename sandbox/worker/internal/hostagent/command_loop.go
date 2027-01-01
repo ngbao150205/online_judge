@@ -162,7 +162,7 @@ func (l *CommandLoop) processCommand(ctx context.Context, cmd HostAgentCommand) 
 	}
 
 	var evidence SettlementEvidence
-	if hasExisting && existingCmd.State == CommandStateExecutionDone {
+	if hasExisting && existingCmd.State == CommandStateExecutionDone && existingCmd.ResourceCleanupVerified {
 		evidence = SettlementEvidence{
 			DigestHex:               existingCmd.EvidenceDigestHex,
 			Reference:               existingCmd.EvidenceReference,
@@ -205,9 +205,10 @@ func (l *CommandLoop) processCommand(ctx context.Context, cmd HostAgentCommand) 
 	}
 
 	if _, err := l.client.ReportCommandSettlement(ctx, cmd.CommandID, CommandSettlementReportRequest{
-		FencingEpoch:      l.fencingEpoch,
-		EvidenceDigestHex: evidence.DigestHex,
-		EvidenceReference: evidence.Reference,
+		FencingEpoch:            l.fencingEpoch,
+		EvidenceDigestHex:       evidence.DigestHex,
+		EvidenceReference:       evidence.Reference,
+		ResourceCleanupVerified: evidence.ResourceCleanupVerified,
 	}); err != nil {
 		if l.journal != nil {
 			_ = l.journal.RecordCommand(ctx, commandToJournal(cmd, CommandStateExecutionDone, evidence, err.Error()))

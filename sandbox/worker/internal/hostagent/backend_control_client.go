@@ -419,9 +419,10 @@ type CommandAckResponse struct {
 }
 
 type CommandSettlementReportRequest struct {
-	FencingEpoch      string
-	EvidenceDigestHex string
-	EvidenceReference string
+	FencingEpoch            string
+	EvidenceDigestHex       string
+	EvidenceReference       string
+	ResourceCleanupVerified bool
 }
 
 type CommandSettlementReportResponse struct {
@@ -507,11 +508,12 @@ func (c *BackendControlClient) ReportCommandSettlement(ctx context.Context, comm
 		(request.EvidenceReference != "" && !jhlp2Opaque.MatchString(request.EvidenceReference)) {
 		return response, ErrProtocolRequest
 	}
-	body := map[string]string{
-		"agentInstanceId":   c.identity.InstanceIdentity(),
-		"hostBootId":        c.identity.BootIdentity(),
-		"fencingEpoch":      request.FencingEpoch,
-		"evidenceDigestHex": request.EvidenceDigestHex,
+	body := map[string]any{
+		"agentInstanceId":         c.identity.InstanceIdentity(),
+		"hostBootId":              c.identity.BootIdentity(),
+		"fencingEpoch":            request.FencingEpoch,
+		"evidenceDigestHex":       request.EvidenceDigestHex,
+		"resourceCleanupVerified": request.ResourceCleanupVerified,
 	}
 	if request.EvidenceReference != "" {
 		body["evidenceReference"] = request.EvidenceReference

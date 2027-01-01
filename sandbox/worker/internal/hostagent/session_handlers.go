@@ -1398,6 +1398,149 @@ func (s *BuildSessionStore) CancelRunByAttempt(ctx context.Context, executionID,
 	}, nil
 }
 
+func (s *BuildSessionStore) releaseWorkspaceLocal(ctx context.Context, workspaceID string) (alreadyReleased bool, cleanupRef string, grantID string, stateVersion uint64, err error) {
+	workspaceID = strings.TrimSpace(workspaceID)
+	if workspaceID == "" {
+		return false, "", "", 0, fmt.Errorf("%w: empty workspace id", ErrProtocolRequest)
+	}
+
+	s.mu.Lock()
+	ws, ok := s.workspaces[workspaceID]
+	if !ok {
+		s.mu.Unlock()
+		if s.journal == nil {
+			return false, "", "", 0, fmt.Errorf("%w: workspace %s not found (fail closed)", ErrProtocolRequest, workspaceID)
+		}
+		jw, jerr := s.journal.GetWorkspace(ctx, workspaceID)
+		if jerr != nil {
+			return false, "", "", 0, fmt.Errorf("load workspace %s from journal: %w", workspaceID, jerr)
+		}
+		if jw.State == WorkspaceStateReleased && jw.CleanupVerified {
+			return true, jw.CleanupEvidenceRef, "", jw.StateVersion, nil
+		}
+		if s.scratchProvider != nil && isRecoverableBtrfsScratchWorkspace(jw) {
+			owner := attemptOwnerKey{
+				workerID:       jw.WorkerID,
+				executionID:    jw.ExecutionID,
+				buildAttemptID: jw.BuildAttemptID,
+				generation:     jw.Generation,
+			}
+			sw := build.ScratchWorkspace{
+				Path:                jw.DaemonPath,
+				WorkerPath:          jw.LocalPath,
+				OwnerIdentity:       attemptScratchIdentity(owner),
+				AccessUID:           jw.AccessUID,
+				AccessGID:           jw.AccessGID,
+				QuotaEnforced:       jw.QuotaEnforced,
+				EffectiveLimitBytes: jw.EffectiveLimitBytes,
+				QgroupIdentity:      jw.ScratchQgroup,
+			}
+			relErr := s.scratchProvider.Release(ctx, sw)
+			if relErr != nil && jw.State == WorkspaceStateReleasing {
+				if verifier, ok := s.scratchProvider.(interface {
+					ConfirmReleased(context.Context, build.ScratchWorkspace) error
+				}); ok {
+					relErr = verifier.ConfirmReleased(ctx, sw)
+				}
+			}
+			if relErr != nil {
+				s.markJournalWorkspaceUnresolved(jw)
+				return false, "", "", 0, fmt.Errorf("release journal scratch workspace: %w", relErr)
+			}
+			cleanupRef = "recovery:btrfs:" + strings.ReplaceAll(jw.ScratchQgroup, "/", "-") + ":removed"
+			if err := s.journal.MarkWorkspaceReleased(context.Background(), jw.WorkspaceID, cleanupRef); err != nil {
+				s.markJournalWorkspaceUnresolved(jw)
+				return false, "", "", 0, fmt.Errorf("persist released journal workspace: %w", err)
+			}
+			return false, cleanupRef, "", jw.StateVersion + 1, nil
+		}
+		return false, "", "", 0, fmt.Errorf("%w: workspace %s cannot be safely released from journal (state=%s quotaPolicy=%s)", ErrProtocolRequest, workspaceID, jw.State, jw.QuotaPolicy)
+	}
+
+	if ws.state == "RELEASED" {
+		stateVersion = ws.stateVersion
+		grantID = ws.lastGrantID
+		s.mu.Unlock()
+		return true, "", grantID, stateVersion, nil
+	}
+	if ws.state == "BUILDING" || ws.state == "RELEASING" || ws.state == "UNRESOLVED" || len(ws.activeUseLeases) > 0 {
+		s.mu.Unlock()
+		return false, "", "", 0, fmt.Errorf("%w: workspace in use or unresolved", ErrProtocolRequest)
+	}
+	prevState := ws.state
+	prevVer := ws.stateVersion
+	ws.state = "RELEASING"
+	ws.stateVersion++
+	wsSnap := snapshotWorkspaceLocked(ws, ws.state, ws.stateVersion)
+	localPath := ws.localPath
+	scratch := ws.scratch
+	grantID = ws.lastGrantID
+	s.mu.Unlock()
+
+	if s.journal != nil {
+		if err := s.journal.UpsertWorkspace(ctx, wsSnap); err != nil {
+			s.mu.Lock()
+			ws.state = prevState
+			ws.stateVersion = prevVer
+			s.mu.Unlock()
+			return false, "", "", 0, fmt.Errorf("persist releasing workspace: %w", err)
+		}
+	}
+
+	cleanupRef = "dir:" + wsSnap.WorkspaceID + ":removed"
+	if s.scratchProvider != nil && scratch != nil {
+		if scratch.QgroupIdentity != "" {
+			cleanupRef = "btrfs:" + scratch.QgroupIdentity + ":removed"
+		} else {
+			cleanupRef = "scratch:" + wsSnap.WorkspaceID + ":removed"
+		}
+		if err := s.scratchProvider.Release(ctx, *scratch); err != nil {
+			s.markJournalWorkspaceUnresolved(wsSnap)
+			s.mu.Lock()
+			ws.state = "UNRESOLVED"
+			ws.stateVersion++
+			s.mu.Unlock()
+			return false, "", "", 0, fmt.Errorf("release scratch workspace: %w", err)
+		}
+	} else if localPath != "" {
+		safePath, err := s.safeHostWorkspacePath(wsSnap.WorkspaceID)
+		if err != nil || safePath != localPath {
+			s.markJournalWorkspaceUnresolved(wsSnap)
+			s.mu.Lock()
+			ws.state = "UNRESOLVED"
+			ws.stateVersion++
+			s.mu.Unlock()
+			return false, "", "", 0, fmt.Errorf("%w: unsafe release path", ErrProtocolRequest)
+		}
+		if err := os.RemoveAll(safePath); err != nil {
+			s.markJournalWorkspaceUnresolved(wsSnap)
+			s.mu.Lock()
+			ws.state = "UNRESOLVED"
+			ws.stateVersion++
+			s.mu.Unlock()
+			return false, "", "", 0, fmt.Errorf("remove workspace directory: %w", err)
+		}
+	}
+
+	if s.journal != nil {
+		if err := s.journal.MarkWorkspaceReleased(context.Background(), wsSnap.WorkspaceID, cleanupRef); err != nil {
+			s.markJournalWorkspaceUnresolved(wsSnap)
+			s.mu.Lock()
+			ws.state = "UNRESOLVED"
+			ws.stateVersion++
+			s.mu.Unlock()
+			return false, "", "", 0, fmt.Errorf("persist released workspace: %w", err)
+		}
+	}
+
+	s.mu.Lock()
+	ws.state = "RELEASED"
+	ws.stateVersion++
+	stateVersion = ws.stateVersion
+	s.mu.Unlock()
+	return false, cleanupRef, grantID, stateVersion, nil
+}
+
 func (s *BuildSessionStore) ReleaseWorkspaceHandler() OperationHandler {
 	return func(ctx context.Context, peer AuthenticatedPeer, _ RequestEnvelope, body []byte) (OperationResult, error) {
 		req, err := DecodeRequest[ReleaseWorkspaceRequest](body)
@@ -1417,89 +1560,27 @@ func (s *BuildSessionStore) ReleaseWorkspaceHandler() OperationHandler {
 			s.mu.Unlock()
 			return OperationResult{}, fmt.Errorf("%w: workspace ownership mismatch", ErrProtocolRequest)
 		}
-		if ws.state == "RELEASED" {
-			resp := map[string]any{
-				"workspaceId":  ws.workspaceID,
-				"state":        ws.state,
-				"stateVersion": strconv.FormatUint(ws.stateVersion, 10),
-			}
-			s.mu.Unlock()
-			return OperationResult{StatusCode: http.StatusOK, Data: resp}, nil
-		}
-		if ws.state == "BUILDING" || ws.state == "RELEASING" || ws.state == "UNRESOLVED" || len(ws.activeUseLeases) > 0 {
-			s.mu.Unlock()
-			return OperationResult{}, fmt.Errorf("%w: workspace in use or unresolved", ErrProtocolRequest)
-		}
-		prevState := ws.state
-		prevVer := ws.stateVersion
-		ws.state = "RELEASING"
-		ws.stateVersion++
-		wsSnap := snapshotWorkspaceLocked(ws, ws.state, ws.stateVersion)
-		localPath := ws.localPath
-		scratch := ws.scratch
-		grantID := ws.lastGrantID
 		s.mu.Unlock()
 
-		if s.journal != nil {
-			if err := s.journal.UpsertWorkspace(ctx, wsSnap); err != nil {
-				s.mu.Lock()
-				ws.state = prevState
-				ws.stateVersion = prevVer
-				s.mu.Unlock()
-				return OperationResult{}, fmt.Errorf("persist releasing workspace: %w", err)
-			}
+		alreadyReleased, cleanupRef, grantID, stateVersion, err := s.releaseWorkspaceLocal(ctx, req.WorkspaceID)
+		if err != nil {
+			return OperationResult{}, err
 		}
-
-		cleanupRef := "dir:" + wsSnap.WorkspaceID + ":removed"
-		if s.scratchProvider != nil && scratch != nil {
-			if scratch.QgroupIdentity != "" {
-				cleanupRef = "btrfs:" + scratch.QgroupIdentity + ":removed"
-			} else {
-				cleanupRef = "scratch:" + wsSnap.WorkspaceID + ":removed"
-			}
-			if err := s.scratchProvider.Release(ctx, *scratch); err != nil {
-				s.markJournalWorkspaceUnresolved(wsSnap)
-				s.mu.Lock()
-				ws.state = "UNRESOLVED"
-				ws.stateVersion++
-				s.mu.Unlock()
-				return OperationResult{}, fmt.Errorf("release scratch workspace: %w", err)
-			}
-		} else if localPath != "" {
-			safePath, err := s.safeHostWorkspacePath(wsSnap.WorkspaceID)
-			if err != nil || safePath != localPath {
-				s.markJournalWorkspaceUnresolved(wsSnap)
-				s.mu.Lock()
-				ws.state = "UNRESOLVED"
-				ws.stateVersion++
-				s.mu.Unlock()
-				return OperationResult{}, fmt.Errorf("%w: unsafe release path", ErrProtocolRequest)
-			}
-			if err := os.RemoveAll(safePath); err != nil {
-				s.markJournalWorkspaceUnresolved(wsSnap)
-				s.mu.Lock()
-				ws.state = "UNRESOLVED"
-				ws.stateVersion++
-				s.mu.Unlock()
-				return OperationResult{}, fmt.Errorf("remove workspace directory: %w", err)
-			}
-		}
-
-		if s.journal != nil {
-			if err := s.journal.MarkWorkspaceReleased(context.Background(), wsSnap.WorkspaceID, cleanupRef); err != nil {
-				s.markJournalWorkspaceUnresolved(wsSnap)
-				s.mu.Lock()
-				ws.state = "UNRESOLVED"
-				ws.stateVersion++
-				s.mu.Unlock()
-				return OperationResult{}, fmt.Errorf("persist released workspace: %w", err)
-			}
+		if alreadyReleased {
+			return OperationResult{
+				StatusCode: http.StatusOK,
+				Data: map[string]any{
+					"workspaceId":  req.WorkspaceID,
+					"state":        "RELEASED",
+					"stateVersion": strconv.FormatUint(stateVersion, 10),
+				},
+			}, nil
 		}
 
 		if s.backendAuth != nil && grantID != "" {
 			if settler, ok := s.backendAuth.(launchGrantSettler); ok {
 				epoch := s.fencingEpoch()
-				sum := sha256.Sum256([]byte(wsSnap.WorkspaceID + "\x00" + grantID + "\x00" + cleanupRef + "\x00" + req.ReleaseReason))
+				sum := sha256.Sum256([]byte(req.WorkspaceID + "\x00" + grantID + "\x00" + cleanupRef + "\x00" + req.ReleaseReason))
 				evidenceRef := strings.Map(func(r rune) rune {
 					if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == ':' || r == '-' {
 						return r
@@ -1526,17 +1607,14 @@ func (s *BuildSessionStore) ReleaseWorkspaceHandler() OperationHandler {
 			}
 		}
 
-		s.mu.Lock()
-		ws.state = "RELEASED"
-		ws.stateVersion++
-		resp := map[string]any{
-			"workspaceId":  ws.workspaceID,
-			"state":        ws.state,
-			"stateVersion": strconv.FormatUint(ws.stateVersion, 10),
-		}
-		s.mu.Unlock()
-
-		return OperationResult{StatusCode: http.StatusOK, Data: resp}, nil
+		return OperationResult{
+			StatusCode: http.StatusOK,
+			Data: map[string]any{
+				"workspaceId":  req.WorkspaceID,
+				"state":        "RELEASED",
+				"stateVersion": strconv.FormatUint(stateVersion, 10),
+			},
+		}, nil
 	}
 }
 

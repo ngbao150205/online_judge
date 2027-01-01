@@ -1348,6 +1348,7 @@ model HostAgentCommand {
   settledAt                DateTime?                 @db.Timestamptz(3)
   evidenceDigest           Bytes?
   evidenceReference        String?
+  resourceCleanupVerified  Boolean?
   stateVersion             BigInt                    @default(0)
   createdAt                DateTime                  @default(now()) @db.Timestamptz(3)
   updatedAt                DateTime                  @updatedAt @db.Timestamptz(3)

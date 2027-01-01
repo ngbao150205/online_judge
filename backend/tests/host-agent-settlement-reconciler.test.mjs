@@ -14,6 +14,10 @@ function createFakeSettings(candidates, opts = {}) {
   const runtimeIdentity = `build:${buildAttemptId}:1`;
   const existingEvidenceByAttempt = opts.existingEvidenceByAttempt ?? {};
   const launchGrantedAt = opts.launchGrantedAt === undefined ? new Date('2026-12-19T09:58:00.000Z') : opts.launchGrantedAt;
+  const jobStatus = opts.jobStatus ?? 'RUNNING';
+  const currentAttemptId = opts.currentAttemptId === undefined ? buildAttemptId : opts.currentAttemptId;
+  const currentGeneration = opts.currentGeneration ?? 1n;
+  const retryBudget = opts.retryBudget ?? 0;
 
   const db = {
     async $queryRaw() {
@@ -32,9 +36,16 @@ function createFakeSettings(candidates, opts = {}) {
             if (!row) return [];
             return [{ executionId, buildJobId, buildAttemptId, grantId: row.grantId }];
           }
-          if (sql.includes('FROM build_jobs') && sql.includes('FOR SHARE')) {
+          if (sql.includes('FROM build_jobs') && sql.includes('FOR UPDATE')) {
             events.push('lock:build_jobs');
-            return [{ id: buildJobId, executionId }];
+            return [{
+              id: buildJobId,
+              executionId,
+              status: jobStatus,
+              currentAttemptId,
+              currentGeneration,
+              retryBudget,
+            }];
           }
           if (sql.includes('FROM build_attempts') && sql.includes('FOR UPDATE')) {
             events.push('lock:build_attempts');
@@ -71,9 +82,11 @@ function createFakeSettings(candidates, opts = {}) {
               generation: 1n,
               grantId: row.grantId,
               commandType: 'CANCEL_BUILD',
+              cancellationReason: row.cancellationReason ?? 'USER_STOP',
               status: row.status,
               evidenceDigest: row.hasEvidenceDigest ? Buffer.alloc(32, 0xaa) : null,
               evidenceReference: row.hasEvidenceReference ? (row.evidenceReference ?? 'run:r-1') : null,
+              resourceCleanupVerified: row.resourceCleanupVerified === undefined ? true : row.resourceCleanupVerified,
               stateVersion: 3n,
             }];
           }
@@ -81,12 +94,27 @@ function createFakeSettings(candidates, opts = {}) {
             const existing = existingEvidenceByAttempt[buildAttemptId];
             return existing ? [existing] : [];
           }
+          if (sql.includes('UPDATE build_jobs')) {
+            const isCancel = sql.includes(`'CANCELLED'::"BuildJobStatus"`);
+            const allowed = isCancel
+              ? ['PENDING', 'QUEUED', 'RETRY_WAIT', 'RUNNING']
+              : ['QUEUED', 'RUNNING'];
+            const matches = currentAttemptId === buildAttemptId
+              && currentGeneration === 1n
+              && allowed.includes(jobStatus)
+              && (isCancel || retryBudget === 0);
+            if (matches) {
+              events.push({ op: 'close:build_jobs', mode: isCancel ? 'CANCELLED' : 'FAILED', values: query.values });
+              return [{ id: buildJobId }];
+            }
+            return [];
+          }
           return [];
         },
         async $executeRaw(query) {
           const sql = sqlText(query);
           if (sql.includes('UPDATE build_attempts') && sql.includes('"settlementStatus"')) {
-            events.push('settle:build_attempts');
+            events.push({ op: 'settle:build_attempts', values: query.values });
           } else if (sql.includes('UPDATE build_attempts')) {
             events.push('fence:build_attempts');
           } else if (sql.includes('INSERT INTO runtime_settlement_evidence')) {
@@ -97,6 +125,8 @@ function createFakeSettings(candidates, opts = {}) {
             events.push({ op: 'settle:host_launch_grants', values: query.values });
           } else if (sql.includes('UPDATE execution_reservations')) {
             events.push('release:execution_reservations');
+          } else if (sql.includes('UPDATE execution_artifacts')) {
+            events.push({ op: 'fail:execution_artifacts', values: query.values });
           }
           return 1;
         },
@@ -115,8 +145,10 @@ test('reconcileReportedHostAgentSettlements fences attempt, inserts evidence, an
       hostId: 'host-a',
       grantId: '22222222-2222-4222-8222-222222222222',
       status: 'SETTLEMENT_REPORTED',
+      cancellationReason: 'USER_STOP',
       hasEvidenceDigest: true,
       hasEvidenceReference: true,
+      resourceCleanupVerified: true,
     },
   ];
   const { settings, events } = createFakeSettings(candidates);
@@ -139,12 +171,19 @@ test('reconcileReportedHostAgentSettlements fences attempt, inserts evidence, an
     'settle:host_launch_grants',
     'settle:build_attempts',
     'release:execution_reservations',
+    'close:build_jobs',
+    'fail:execution_artifacts',
   ]);
   const evidenceInsert = events.find((e) => typeof e === 'object' && e.op === 'insert:evidence');
   assert.equal(evidenceInsert.values[1], cmdId);
   assert.equal(evidenceInsert.values[6], false); // noLaunchVerified
   assert.equal(evidenceInsert.values[7], true);  // fencingVerified
   assert.equal(evidenceInsert.values[8], true);  // terminationVerified
+  assert.equal(evidenceInsert.values[9], true);  // resourceCleanupVerified
+  const closeJob = events.find((e) => typeof e === 'object' && e.op === 'close:build_jobs');
+  assert.equal(closeJob.mode, 'CANCELLED');
+  const failArt = events.find((e) => typeof e === 'object' && e.op === 'fail:execution_artifacts');
+  assert.equal(failArt.values[0], 'USER_STOP');
 });
 
 test('reconcileReportedHostAgentSettlements isolates incomplete evidence and skips mutations', async () => {
@@ -156,6 +195,7 @@ test('reconcileReportedHostAgentSettlements isolates incomplete evidence and ski
       status: 'SETTLEMENT_REPORTED',
       hasEvidenceDigest: true,
       hasEvidenceReference: false,
+      resourceCleanupVerified: true,
     },
     {
       commandId: '55555555-5555-4555-8555-555555555555',
@@ -191,6 +231,7 @@ test('reconcileReportedHostAgentSettlements rejects run evidence when attempt wa
       hasEvidenceDigest: true,
       hasEvidenceReference: true,
       evidenceReference: 'run:fake-run',
+      resourceCleanupVerified: true,
     },
   ];
   const { settings } = createFakeSettings(candidates, { launchGrantedAt: null });
@@ -199,4 +240,98 @@ test('reconcileReportedHostAgentSettlements rejects run evidence when attempt wa
   assert.equal(result.settled, 0);
   assert.equal(result.failed.length, 1);
   assert.equal(result.failed[0].code, 'SETTLEMENT_ATTEMPT_NOT_CLAIMED');
+});
+
+test('reconcileReportedHostAgentSettlements rejects missing or false resourceCleanupVerified', async () => {
+  for (const flag of [null, false]) {
+    const candidates = [
+      {
+        commandId: '99999999-9999-4999-8999-999999999999',
+        hostId: 'host-a',
+        grantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        status: 'SETTLEMENT_REPORTED',
+        cancellationReason: 'RECOVERY',
+        hasEvidenceDigest: true,
+        hasEvidenceReference: true,
+        resourceCleanupVerified: flag,
+      },
+    ];
+    const { settings, events } = createFakeSettings(candidates);
+    const result = await reconcileReportedHostAgentSettlements(settings);
+    assert.equal(result.settled, 0);
+    assert.equal(result.failed.length, 1);
+    assert.equal(result.failed[0].code, 'SETTLEMENT_CLEANUP_NOT_VERIFIED');
+    assert.equal(events.filter((e) => !(typeof e === 'string' ? e : e.op).startsWith('lock:')).length, 0);
+  }
+});
+
+test('reconcileReportedHostAgentSettlements fails job and artifact on RECOVERY with retryBudget=0', async () => {
+  const candidates = [
+    {
+      commandId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      hostId: 'host-a',
+      grantId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      status: 'SETTLEMENT_REPORTED',
+      cancellationReason: 'RECOVERY',
+      hasEvidenceDigest: true,
+      hasEvidenceReference: true,
+      resourceCleanupVerified: true,
+    },
+  ];
+  const { settings, events } = createFakeSettings(candidates, { retryBudget: 0 });
+  const result = await reconcileReportedHostAgentSettlements(settings);
+
+  assert.equal(result.settled, 1);
+  assert.equal(result.failed.length, 0);
+  const settleAttempt = events.find((e) => typeof e === 'object' && e.op === 'settle:build_attempts');
+  assert.equal(settleAttempt.values[2], 'SYSTEM_ERROR');
+  const closeJob = events.find((e) => typeof e === 'object' && e.op === 'close:build_jobs');
+  assert.equal(closeJob.mode, 'FAILED');
+  assert.equal(closeJob.values[0], 'BUILD_CANCELLED_RECOVERY');
+  const failArt = events.find((e) => typeof e === 'object' && e.op === 'fail:execution_artifacts');
+  assert.equal(failArt.values[0], 'BUILD_CANCELLED_RECOVERY');
+});
+
+test('reconcileReportedHostAgentSettlements does not close job on RECOVERY with retryBudget > 0 or stale generation', async () => {
+  const base = [{
+    commandId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+    hostId: 'host-a',
+    grantId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+    status: 'SETTLEMENT_REPORTED',
+    cancellationReason: 'RECOVERY',
+    hasEvidenceDigest: true,
+    hasEvidenceReference: true,
+    resourceCleanupVerified: true,
+  }];
+
+  const withBudget = createFakeSettings(base, { retryBudget: 1 });
+  const res1 = await reconcileReportedHostAgentSettlements(withBudget.settings);
+  assert.equal(res1.settled, 1);
+  assert.equal(withBudget.events.some((e) => typeof e === 'object' && (e.op === 'close:build_jobs' || e.op === 'fail:execution_artifacts')), false);
+
+  const staleGen = createFakeSettings(base, { currentGeneration: 2n, currentAttemptId: '00000000-0000-0000-0000-000000000099' });
+  const res2 = await reconcileReportedHostAgentSettlements(staleGen.settings);
+  assert.equal(res2.settled, 1);
+  assert.equal(staleGen.events.some((e) => typeof e === 'object' && (e.op === 'close:build_jobs' || e.op === 'fail:execution_artifacts')), false);
+});
+
+test('reconcileReportedHostAgentSettlements still fails BUILDING artifact when job already CANCELLED or FAILED', async () => {
+  const candidates = [{
+    commandId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+    hostId: 'host-a',
+    grantId: '12121212-1212-4212-8212-121212121212',
+    status: 'SETTLEMENT_REPORTED',
+    cancellationReason: 'PARENT_DEADLINE',
+    hasEvidenceDigest: true,
+    hasEvidenceReference: true,
+    resourceCleanupVerified: true,
+  }];
+  const { settings, events } = createFakeSettings(candidates, { jobStatus: 'CANCELLED' });
+  const result = await reconcileReportedHostAgentSettlements(settings);
+
+  assert.equal(result.settled, 1);
+  assert.equal(events.some((e) => typeof e === 'object' && e.op === 'close:build_jobs'), false);
+  const failArt = events.find((e) => typeof e === 'object' && e.op === 'fail:execution_artifacts');
+  assert.ok(failArt);
+  assert.equal(failArt.values[0], 'PARENT_DEADLINE');
 });

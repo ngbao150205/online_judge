@@ -54,12 +54,18 @@ type AttemptLockRow = {
   terminationVerifiedAt: Date | null;
 };
 
+type CommandLockRow = CommandRefRow & {
+  cancellationReason: string;
+  resourceCleanupVerified: boolean | null;
+};
+
 type ExistingEvidenceRow = {
   evidenceId: string;
   executionId: string;
   generation: bigint;
   runtimeIdentity: string | null;
   evidenceDigest: Uint8Array;
+  resourceCleanupVerified: boolean;
 };
 
 const DEFAULT_RECONCILE_LIMIT = 50;
@@ -123,11 +129,23 @@ async function settleReportedCancelCommandAtomically(
     `);
     const now = nowRows[0]?.now ?? new Date();
 
-    const jobRows = await tx.$queryRaw<Array<{ id: string; executionId: string }>>(Prisma.sql`
-      SELECT id::text AS id, "executionId"::text AS "executionId"
+    const jobRows = await tx.$queryRaw<Array<{
+      id: string;
+      executionId: string;
+      status: string;
+      currentAttemptId: string | null;
+      currentGeneration: bigint;
+      retryBudget: number;
+    }>>(Prisma.sql`
+      SELECT id::text AS id,
+             "executionId"::text AS "executionId",
+             status::text AS status,
+             "currentAttemptId"::text AS "currentAttemptId",
+             "currentGeneration",
+             "retryBudget"
       FROM build_jobs
       WHERE id = ${ref.buildJobId}::uuid
-      FOR SHARE
+      FOR UPDATE
     `);
     const job = jobRows[0];
     if (!job || job.executionId !== ref.executionId) {
@@ -164,7 +182,7 @@ async function settleReportedCancelCommandAtomically(
     const grant = grantRows[0];
     if (!grant) throw makeCodedError('GRANT_NOT_FOUND');
 
-    const cmdRows = await tx.$queryRaw<CommandRefRow[]>(Prisma.sql`
+    const cmdRows = await tx.$queryRaw<CommandLockRow[]>(Prisma.sql`
       SELECT "commandId"::text AS "commandId",
              "hostId",
              "executionId"::text AS "executionId",
@@ -173,9 +191,11 @@ async function settleReportedCancelCommandAtomically(
              generation,
              "grantId"::text AS "grantId",
              "commandType"::text AS "commandType",
+             "cancellationReason"::text AS "cancellationReason",
              status::text AS status,
              "evidenceDigest",
              "evidenceReference",
+             "resourceCleanupVerified",
              "stateVersion"
       FROM host_agent_commands
       WHERE "commandId" = ${candidate.commandId}::uuid
@@ -212,6 +232,9 @@ async function settleReportedCancelCommandAtomically(
     if (!evDigest || evDigest.length !== 32 || !evRef) {
       throw makeCodedError('SETTLEMENT_EVIDENCE_INCOMPLETE');
     }
+    if (cmd.resourceCleanupVerified !== true) {
+      throw makeCodedError('SETTLEMENT_CLEANUP_NOT_VERIFIED');
+    }
 
     let evidenceId = grant.settlementEvidenceId;
     if (grant.status === 'CANCEL_REQUESTED' || !evidenceId) {
@@ -220,7 +243,8 @@ async function settleReportedCancelCommandAtomically(
                "executionId"::text AS "executionId",
                generation,
                "runtimeIdentity",
-               "evidenceDigest"
+               "evidenceDigest",
+               "resourceCleanupVerified"
         FROM runtime_settlement_evidence
         WHERE "buildAttemptId" = ${attempt.id}::uuid
           AND generation = ${attempt.generation}
@@ -237,6 +261,9 @@ async function settleReportedCancelCommandAtomically(
           existing.runtimeIdentity !== attempt.runtimeIdentity
         ) {
           throw makeCodedError('SETTLEMENT_EVIDENCE_CONFLICT');
+        }
+        if (!existing.resourceCleanupVerified) {
+          throw makeCodedError('SETTLEMENT_CLEANUP_NOT_VERIFIED');
         }
         evidenceId = existing.evidenceId;
       } else {
@@ -270,7 +297,7 @@ async function settleReportedCancelCommandAtomically(
             ${!hasLaunch},
             ${hasLaunch},
             ${hasLaunch},
-            TRUE,
+            ${cmd.resourceCleanupVerified},
             ${evDigest},
             ${evRef},
             ${now},
@@ -304,11 +331,18 @@ async function settleReportedCancelCommandAtomically(
       `);
     }
 
+    const isCancellation =
+      cmd.cancellationReason === 'USER_STOP' || cmd.cancellationReason === 'PARENT_DEADLINE';
+    const attemptOutcome = isCancellation ? 'CANCELLED' : 'SYSTEM_ERROR';
+    const failureCode = `BUILD_CANCELLED_${cmd.cancellationReason}`;
+
     await tx.$executeRaw(Prisma.sql`
       UPDATE build_attempts
       SET "fencedAt" = CASE WHEN "launchGrantedAt" IS NOT NULL THEN COALESCE("fencedAt", ${now}) ELSE "fencedAt" END,
           "terminationVerifiedAt" = COALESCE("terminationVerifiedAt", ${now}),
           "settlementStatus" = 'SETTLED'::"RuntimeSettlementStatus",
+          outcome = COALESCE(outcome, ${attemptOutcome}),
+          "completedAt" = COALESCE("completedAt", ${now}),
           version = version + 1
       WHERE id = ${attempt.id}::uuid
         AND "settlementStatus" <> 'SETTLED'::"RuntimeSettlementStatus"
@@ -322,6 +356,45 @@ async function settleReportedCancelCommandAtomically(
       WHERE "buildAttemptId" = ${attempt.id}::uuid
         AND status IN ('RESERVED'::"ReservationStatus", 'CLAIMED'::"ReservationStatus")
     `);
+
+    const closedJobs = isCancellation
+      ? await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+          UPDATE build_jobs
+          SET status = 'CANCELLED'::"BuildJobStatus",
+              "completedAt" = COALESCE("completedAt", ${now}),
+              version = version + 1
+          WHERE id = ${job.id}::uuid
+            AND "currentAttemptId" = ${attempt.id}::uuid
+            AND "currentGeneration" = ${attempt.generation}
+            AND status IN ('PENDING'::"BuildJobStatus", 'QUEUED'::"BuildJobStatus", 'RETRY_WAIT'::"BuildJobStatus", 'RUNNING'::"BuildJobStatus")
+          RETURNING id::text AS id
+        `)
+      : await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+          UPDATE build_jobs
+          SET status = 'FAILED'::"BuildJobStatus",
+              "failureKind" = 'SYSTEM_ERROR'::"BuildFailureKind",
+              "failureCode" = ${failureCode},
+              "completedAt" = COALESCE("completedAt", ${now}),
+              version = version + 1
+          WHERE id = ${job.id}::uuid
+            AND "currentAttemptId" = ${attempt.id}::uuid
+            AND "currentGeneration" = ${attempt.generation}
+            AND status IN ('QUEUED'::"BuildJobStatus", 'RUNNING'::"BuildJobStatus")
+            AND "retryBudget" = 0
+          RETURNING id::text AS id
+        `);
+
+    if (closedJobs.length > 0 || job.status === 'CANCELLED' || job.status === 'FAILED') {
+      const quarantineCause = isCancellation ? cmd.cancellationReason : failureCode;
+      await tx.$executeRaw(Prisma.sql`
+        UPDATE execution_artifacts
+        SET lifecycle = 'FAILED'::"ArtifactLifecycle",
+            "quarantineCause" = ${quarantineCause},
+            "versionGuard" = "versionGuard" + 1
+        WHERE "buildAttemptId" = ${attempt.id}::uuid
+          AND lifecycle = 'BUILDING'::"ArtifactLifecycle"
+      `);
+    }
 
     return { idempotentReplay: false };
   });

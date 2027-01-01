@@ -202,6 +202,7 @@ func TestCommandLoopResumesFromExecutionDoneWithoutRerun(t *testing.T) {
 		ExecutionID: cmd.ExecutionID, BuildJobID: cmd.BuildJobID, BuildAttemptID: cmd.BuildAttemptID,
 		Generation: cmd.Generation, GrantID: cmd.GrantID, CancellationID: cmd.CancellationID,
 		State: CommandStateExecutionDone, EvidenceDigestHex: digest, EvidenceReference: "run:r1",
+		ResourceCleanupVerified: true,
 	}); err != nil {
 		t.Fatalf("seed EXECUTION_DONE: %v", err)
 	}
@@ -225,11 +226,60 @@ func TestCommandLoopResumesFromExecutionDoneWithoutRerun(t *testing.T) {
 		t.Fatalf("unexpected resume behavior: handler=%v acks=%d reports=%v", handlerCalled, client.acks, client.reports)
 	}
 	got, err := j.GetCommand(ctx, cmd.CommandID)
-	if err != nil || got.State != CommandStateSettlementReported {
-		t.Fatalf("expected SETTLEMENT_REPORTED, got %+v err=%v", got, err)
+	if err != nil || got.State != CommandStateSettlementReported || !got.ResourceCleanupVerified {
+		t.Fatalf("expected SETTLEMENT_REPORTED with cleanup verified, got %+v err=%v", got, err)
 	}
 	if cur, err := j.LastCommandCursor(ctx); err != nil || cur != "5" {
 		t.Fatalf("expected persisted cursor 5, got %q err=%v", cur, err)
+	}
+}
+
+func TestCommandLoopRerunsExecutionDoneWhenCleanupUnverified(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(newTestJournalDir(t), "state.db")
+	j, err := OpenJournal(ctx, JournalConfig{Path: dbPath, StableHostIdentity: "build-host-01"})
+	if err != nil {
+		t.Fatalf("OpenJournal: %v", err)
+	}
+	defer func() { _ = j.Close() }()
+
+	digest := strings.Repeat("d", 64)
+	cmd := HostAgentCommand{
+		CommandID: "cmd-rerun-1", CommandCursor: "6", CommandType: CommandTypeCancelBuild,
+		ExecutionID: "exec-1", BuildJobID: "job-1", BuildAttemptID: "att-1",
+		Generation: "1", GrantID: "grant-1", CancellationID: "cancel-rerun-1",
+	}
+	if err := j.RecordCommand(ctx, JournalCommand{
+		CommandID: cmd.CommandID, CommandCursor: cmd.CommandCursor, CommandType: cmd.CommandType,
+		ExecutionID: cmd.ExecutionID, BuildJobID: cmd.BuildJobID, BuildAttemptID: cmd.BuildAttemptID,
+		Generation: cmd.Generation, GrantID: cmd.GrantID, CancellationID: cmd.CancellationID,
+		State: CommandStateExecutionDone, EvidenceDigestHex: digest, EvidenceReference: "run:r2",
+		ResourceCleanupVerified: false,
+	}); err != nil {
+		t.Fatalf("seed EXECUTION_DONE unverified: %v", err)
+	}
+
+	client := &stubCommandClient{cmds: []HostAgentCommand{cmd}}
+	handlerCalled := false
+	loop, err := NewCommandLoop(CommandLoopConfig{
+		Client: client, FencingEpoch: "1", Journal: j,
+		Handler: func(_ context.Context, _ HostAgentCommand) (SettlementEvidence, error) {
+			handlerCalled = true
+			return SettlementEvidence{DigestHex: digest, Reference: "run:r2", ResourceCleanupVerified: true}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewCommandLoop: %v", err)
+	}
+	if _, err := loop.RunOnce(ctx); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if !handlerCalled || client.acks != 0 || len(client.reports) != 1 {
+		t.Fatalf("expected rerun without re-ack: handler=%v acks=%d reports=%v", handlerCalled, client.acks, client.reports)
+	}
+	got, err := j.GetCommand(ctx, cmd.CommandID)
+	if err != nil || got.State != CommandStateSettlementReported || !got.ResourceCleanupVerified {
+		t.Fatalf("expected SETTLEMENT_REPORTED with cleanup verified, got %+v err=%v", got, err)
 	}
 }
 

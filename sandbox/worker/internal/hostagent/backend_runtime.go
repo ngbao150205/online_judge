@@ -371,6 +371,15 @@ func NewCancelBuildCommandHandler(store *BuildSessionStore) CancelBuildHandler {
 		if !settlement.Observed || !jhlp2Digest.MatchString(settlement.DigestHex) {
 			return SettlementEvidence{}, fmt.Errorf("run %s termination not observed (status=%s)", settlement.RunID, settlement.Status)
 		}
+		if strings.TrimSpace(settlement.WorkspaceID) == "" {
+			return SettlementEvidence{}, fmt.Errorf("workspace missing for cancel %s (run=%s)", cmd.CommandID, settlement.RunID)
+		}
+		if _, _, _, _, err := store.releaseWorkspaceLocal(ctx, settlement.WorkspaceID); err != nil {
+			return SettlementEvidence{}, fmt.Errorf("release workspace for cancel %s: %w", cmd.CommandID, err)
+		}
+		if !store.IsWorkspaceReleased(ctx, settlement.WorkspaceID) {
+			return SettlementEvidence{}, fmt.Errorf("workspace %s cleanup not verified for cancel %s", settlement.WorkspaceID, cmd.CommandID)
+		}
 		canonical := strings.Join([]string{
 			"cancel-settlement",
 			cmd.CommandID,
