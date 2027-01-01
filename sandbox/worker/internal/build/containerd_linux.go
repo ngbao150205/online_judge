@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -28,8 +29,9 @@ import (
 )
 
 type nativeContainerdClient struct {
-	client    *containerd.Client
-	namespace string
+	client        *containerd.Client
+	namespace     string
+	quotaObserver ScratchQuotaObserver
 }
 
 // NewNativeContainerdClient connects to a local containerd daemon socket on Linux.
@@ -46,9 +48,16 @@ func NewNativeContainerdClient(_ context.Context, socketPath, namespace string) 
 	if err != nil {
 		return nil, fmt.Errorf("connect containerd socket %s: %w", socketPath, err)
 	}
+	obs, obsErr := newKernelScratchQuotaObserver()
+	if obsErr != nil {
+		log.Printf("scratch quota eBPF observer disabled (fail-closed): %v", obsErr)
+	} else {
+		log.Printf("scratch quota eBPF observer enabled")
+	}
 	return &nativeContainerdClient{
-		client:    client,
-		namespace: namespace,
+		client:        client,
+		namespace:     namespace,
+		quotaObserver: obs,
 	}, nil
 }
 
@@ -386,15 +395,55 @@ func (c *nativeContainerdClient) RunTask(ctx context.Context, containerID string
 		return ContainerdTaskResult{}, fmt.Errorf("read initial cgroup CPU usage for %s: %w", containerID, err)
 	}
 
+	var quotaHandle ScratchQuotaHandle
+	var preQuotaEv ScratchQuotaEvidence
+	if limits.ScratchQuota.Enabled {
+		if c.quotaObserver == nil {
+			preQuotaEv = ScratchQuotaEvidence{
+				Active:        true,
+				ObservationOK: false,
+				ObserverError: "observer unavailable",
+			}
+		} else if cgID, cgErr := cgroupIDForDir(cgroupDir); cgErr != nil {
+			preQuotaEv = ScratchQuotaEvidence{
+				Active:        true,
+				ObservationOK: false,
+				ObserverError: cgErr.Error(),
+			}
+			log.Printf("scratch quota cgroup id lookup failed (fail-closed) container=%s: %v", containerID, cgErr)
+		} else if h, beginErr := c.quotaObserver.Begin(cgID, limits.ScratchQuota); beginErr != nil {
+			preQuotaEv = ScratchQuotaEvidence{
+				Active:        true,
+				ObservationOK: false,
+				ObserverError: beginErr.Error(),
+			}
+			log.Printf("scratch quota observer begin failed (fail-closed) container=%s cgroup=%d: %v", containerID, cgID, beginErr)
+		} else {
+			quotaHandle = h
+			// LIFO: runs before deleteTask() even if task.Start fails, preventing map leaks.
+			defer func() { _ = quotaHandle.Finish() }()
+		}
+	}
+
 	start := time.Now()
 	if err := task.Start(ctx); err != nil {
 		return ContainerdTaskResult{}, fmt.Errorf("start task %s: %w", containerID, err)
 	}
 
 	collectResult := func(code uint32, timedOut, cancelled, cpuExceeded, outputExceeded bool) ContainerdTaskResult {
-		// Read cgroup v2 counters before task.Delete removes the leaf cgroup directory.
+		// Read cgroup v2 counters and BPF evidence before task.Delete removes the leaf cgroup directory.
 		oomKilled, cpuTimeMs := readCgroupV2Stats(cgroupDir)
 		memoryPeakBytes := readCgroupV2MemoryPeakBytes(cgroupDir)
+		quotaEv := preQuotaEv
+		if quotaHandle != nil {
+			quotaEv = quotaHandle.Finish()
+		}
+		if quotaEv.Active && (!quotaEv.ObservationOK || quotaEv.SysEDQUOT > 0 || quotaEv.SysENOSPC > 0 ||
+			quotaEv.BtrfsDataEDQUOT > 0 || quotaEv.BtrfsMetaEDQUOT > 0) {
+			log.Printf("scratch quota evidence container=%s ok=%t sysEDQUOT=%d sysENOSPC=%d btrfsData=%d btrfsMeta=%d err=%q",
+				containerID, quotaEv.ObservationOK, quotaEv.SysEDQUOT, quotaEv.SysENOSPC,
+				quotaEv.BtrfsDataEDQUOT, quotaEv.BtrfsMetaEDQUOT, quotaEv.ObserverError)
+		}
 		dur := time.Since(start)
 		deleteTask()
 		waitIO()
@@ -406,6 +455,7 @@ func (c *nativeContainerdClient) RunTask(ctx context.Context, containerID string
 			OutputBytesDropped: output.BytesDropped, OutputLimitExceeded: outputExceeded || capture.overflowed(),
 			CPUTimeExceeded: cpuExceeded || cpuTimeMs >= limits.CPUTimeLimitMs,
 			TimedOut:        timedOut, Cancelled: cancelled,
+			ScratchQuota: quotaEv,
 		}
 	}
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,6 +62,7 @@ type OCISpec struct {
 type ContainerdTaskLimits struct {
 	CPUTimeLimitMs   uint64
 	OutputLimitBytes uint64
+	ScratchQuota     ScratchQuotaTarget
 }
 
 type ContainerdTaskResult struct {
@@ -79,6 +81,7 @@ type ContainerdTaskResult struct {
 	CPUTimeExceeded     bool
 	TimedOut            bool
 	Cancelled           bool
+	ScratchQuota        ScratchQuotaEvidence
 }
 
 // ContainerdClient abstracts the real containerd gRPC client so lifecycle
@@ -249,6 +252,7 @@ func safeOCIExecutable(value string) bool {
 }
 
 // RunBuildWithClient executes a build attempt through the injected ContainerdClient.
+// RunBuildWithClient executes a build attempt through the injected ContainerdClient.
 func (r *ContainerdSandboxRuntime) RunBuildWithClient(
 	ctx context.Context,
 	client ContainerdClient,
@@ -370,9 +374,23 @@ func (r *ContainerdSandboxRuntime) RunBuildWithClient(
 		}
 	}()
 
+	var scratchQuotaTarget ScratchQuotaTarget
+	if input.WorkspaceQuotaEnforced && workspaceDir != "" {
+		target, targetErr := resolveScratchQuotaTarget(workspaceDir, input.WorkspaceQuotaEnforced, input.WorkspaceQgroupID)
+		if targetErr != nil {
+			if !errors.Is(targetErr, errScratchQuotaUnsupported) {
+				log.Printf("scratch quota target resolve failed (fail-closed) container=%s qgroup=%q: %v",
+					spec.ContainerID, input.WorkspaceQgroupID, targetErr)
+			}
+		} else {
+			scratchQuotaTarget = target
+		}
+	}
+
 	taskRes, err := client.RunTask(ctx, spec.ContainerID, ContainerdTaskLimits{
 		CPUTimeLimitMs:   input.Plan.Resources.CPUTimeLimitMs,
 		OutputLimitBytes: input.Plan.Resources.OutputLimitBytes,
+		ScratchQuota:     scratchQuotaTarget,
 	})
 	if err == nil || taskRes.Started {
 		res.Evidence.ProcessStarted = true
@@ -423,6 +441,13 @@ func (r *ContainerdSandboxRuntime) RunBuildWithClient(
 		res.BuildTimeoutCode = "BUILD_WALL_TIMEOUT"
 	case taskRes.Cancelled:
 		res.Evidence.Reason = TerminationCancelled
+	case taskRes.ExitCode != 0 && shouldClassifyScratchQuotaExceeded(
+		input.WorkspaceQuotaEnforced,
+		input.WorkspaceQgroupID,
+		int(taskRes.ExitCode),
+		taskRes.ScratchQuota,
+	):
+		res.InfrastructureErrorCode = scratchQuotaExceededCode
 	case taskRes.ExitCode != 0:
 		if containsInt(input.Plan.SourceRejectionExitCodes, int(taskRes.ExitCode)) {
 			res.CompilerRejected = true

@@ -307,3 +307,89 @@ func TestContainerdCompilerDiagnosticsAreNotQuotaEvidence(t *testing.T) {
 		})
 	}
 }
+func TestContainerdScratchQuotaClassificationPrecedenceAndFailClosed(t *testing.T) {
+	resources := containerdTestResources(256, 32, 1000)
+	input, prep := containerdTestInput(resources, "g++", []string{"main.cpp"}, nil)
+	input.WorkspaceQuotaEnforced = true
+	input.WorkspaceQuotaLimitBytes = 32 << 20
+	input.WorkspaceQuotaUsageBytes = (32 << 20) - 16384
+	input.WorkspaceQgroupID = "0/299"
+	rt, err := NewContainerdSandboxRuntime(ContainerdConfig{SocketPath: "/run/containerd/containerd.sock", Namespace: "kltn-build"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name         string
+		task         ContainerdTaskResult
+		wantRejected bool
+		wantInfra    string
+		wantTimeout  string
+	}{
+		{
+			name: "data_edquot_exit1",
+			task: ContainerdTaskResult{
+				ExitCode: 1, Stderr: "No space left on device",
+				ScratchQuota: ScratchQuotaEvidence{Active: true, ObservationOK: true, SysEDQUOT: 1, BtrfsDataEDQUOT: 1},
+			},
+			wantInfra: scratchQuotaExceededCode,
+		},
+		{
+			name: "meta_edquot_exit2",
+			task: ContainerdTaskResult{
+				ExitCode: 2,
+				ScratchQuota: ScratchQuotaEvidence{Active: true, ObservationOK: true, SysEDQUOT: 2, BtrfsMetaEDQUOT: 5},
+			},
+			wantInfra: scratchQuotaExceededCode,
+		},
+		{
+			name: "oom_beats_scratch_quota",
+			task: ContainerdTaskResult{
+				ExitCode: 137, OOMKilled: true,
+				ScratchQuota: ScratchQuotaEvidence{Active: true, ObservationOK: true, SysEDQUOT: 1, BtrfsDataEDQUOT: 1},
+			},
+			wantInfra: "BUILD_OOM_KILLED",
+		},
+		{
+			name: "output_limit_beats_scratch_quota",
+			task: ContainerdTaskResult{
+				ExitCode: 137, OutputLimitExceeded: true,
+				ScratchQuota: ScratchQuotaEvidence{Active: true, ObservationOK: true, SysEDQUOT: 1, BtrfsDataEDQUOT: 1},
+			},
+			wantInfra: "BUILD_OUTPUT_LIMIT_EXCEEDED",
+		},
+		{
+			name: "cpu_limit_beats_scratch_quota",
+			task: ContainerdTaskResult{
+				ExitCode: 137, CPUTimeExceeded: true,
+				ScratchQuota: ScratchQuotaEvidence{Active: true, ObservationOK: true, SysEDQUOT: 1, BtrfsDataEDQUOT: 1},
+			},
+			wantTimeout: "BUILD_CPU_TIME_LIMIT_EXCEEDED",
+		},
+		{
+			name: "enospc_forces_fail_closed",
+			task: ContainerdTaskResult{
+				ExitCode: 1, Stderr: "error -122: Disk quota exceeded",
+				ScratchQuota: ScratchQuotaEvidence{Active: true, ObservationOK: true, SysEDQUOT: 1, SysENOSPC: 1, BtrfsDataEDQUOT: 1},
+			},
+			wantRejected: true,
+		},
+		{
+			name: "unhealthy_observer_forces_fail_closed",
+			task: ContainerdTaskResult{
+				ExitCode: 2,
+				ScratchQuota: ScratchQuotaEvidence{Active: true, ObservationOK: false, SysEDQUOT: 1, BtrfsDataEDQUOT: 1, ObserverError: "verifier error"},
+			},
+			wantInfra: "CONTAINERD_PROCESS_EXIT_NONZERO",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeContainerdClient{result: tc.task}
+			res := rt.RunBuildWithClient(context.Background(), fake, prep, input, containerdTestImage, t.TempDir())
+			if res.CompilerRejected != tc.wantRejected || res.InfrastructureErrorCode != tc.wantInfra ||
+				res.BuildTimeoutCode != tc.wantTimeout || res.StagedArtifact != nil || !res.ContainerEvidence.Removed {
+				t.Fatalf("unexpected result: rejected=%t infra=%q timeout=%q staged=%t removed=%t",
+					res.CompilerRejected, res.InfrastructureErrorCode, res.BuildTimeoutCode, res.StagedArtifact != nil, res.ContainerEvidence.Removed)
+			}
+		})
+	}
+}

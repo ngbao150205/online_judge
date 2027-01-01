@@ -374,8 +374,10 @@ func TestSPV2PerLanguageResourceMatrix(t *testing.T) {
 				if !ev.TerminationVerified || !ev.Removed || !ev.ScratchQuotaEnforced || usage > quotaBytes {
 					t.Fatalf("cleanup/quota invariant failed for %s: usage=%d limit=%d ev=%+v", tc.lang, usage, quotaBytes, ev)
 				}
-				if res.StagedArtifact != nil || !hasQuotaOrSpaceMessage(stderrStr) {
-					t.Fatalf("expected quota/ENOSPC failure for %s, got staged=%t stderr=%q", tc.lang, res.StagedArtifact != nil, stderrStr)
+				if res.StagedArtifact != nil || res.CompilerRejected ||
+					res.InfrastructureErrorCode != "BUILD_SCRATCH_QUOTA_EXCEEDED" || !hasQuotaOrSpaceMessage(stderrStr) {
+					t.Fatalf("expected BUILD_SCRATCH_QUOTA_EXCEEDED for %s, got rejected=%t infra=%q staged=%t stderr=%q",
+						tc.lang, res.CompilerRejected, res.InfrastructureErrorCode, res.StagedArtifact != nil, stderrStr)
 				}
 			})
 		}
@@ -408,8 +410,10 @@ func TestSPV2PerLanguageResourceMatrix(t *testing.T) {
 			if !ev.TerminationVerified || !ev.Removed || !ev.ScratchQuotaEnforced || postUsage > quotaBytes {
 				t.Fatalf("cleanup/quota invariant failed for python: postUsage=%d limit=%d ev=%+v", postUsage, quotaBytes, ev)
 			}
-			if res.StagedArtifact != nil || !hasQuotaOrSpaceMessage(combined) {
-				t.Fatalf("PYTHON_EDQUOT_OBSERVATION_UNEXPECTED: py_compile exited=%d staged=%t stdout=%q stderr=%q", exit, res.StagedArtifact != nil, res.Output.Stdout, res.Output.Stderr)
+			if res.StagedArtifact != nil || res.CompilerRejected ||
+				res.InfrastructureErrorCode != "BUILD_SCRATCH_QUOTA_EXCEEDED" || !hasQuotaOrSpaceMessage(combined) {
+				t.Fatalf("PYTHON_EDQUOT_OBSERVATION_UNEXPECTED: py_compile exited=%d rejected=%t infra=%q staged=%t stdout=%q stderr=%q",
+					exit, res.CompilerRejected, res.InfrastructureErrorCode, res.StagedArtifact != nil, res.Output.Stdout, res.Output.Stderr)
 			}
 		})
 
@@ -443,7 +447,7 @@ func TestSPV2PerLanguageResourceMatrix(t *testing.T) {
 				t.Fatalf("cleanup/quota invariant failed for ts: postUsage=%d limit=%d ev=%+v", postUsage, quotaBytes, ev)
 			}
 			if res.StagedArtifact != nil || exit != 2 || res.CompilerRejected ||
-				res.InfrastructureErrorCode != "CONTAINERD_PROCESS_EXIT_NONZERO" || !hasTSQuotaErrno122(combined) {
+				res.InfrastructureErrorCode != "BUILD_SCRATCH_QUOTA_EXCEEDED" || !hasTSQuotaErrno122(combined) {
 				t.Fatalf("TS_EDQUOT_OBSERVATION_UNEXPECTED: exit=%d rejected=%t infra=%q staged=%t stdout=%q stderr=%q",
 					exit, res.CompilerRejected, res.InfrastructureErrorCode, res.StagedArtifact != nil, res.Output.Stdout, res.Output.Stderr)
 			}
@@ -512,6 +516,58 @@ func TestSPV2PerLanguageResourceMatrix(t *testing.T) {
 			}
 			t.Logf("JS_READONLY_NEARFULL preUsage=%d postUsage=%d limit=%d peakMiB=%.2f cpuMs=%d",
 				preUsage, postUsage, quotaBytes, float64(res.ContainerEvidence.MemoryPeakBytes)/(1024*1024), res.ContainerEvidence.CPUTimeMs)
+		})
+		// B5: spoofed stderr inside a real quota-backed workspace must remain CompilerRejected
+		t.Run("spoofed_stderr_live", func(t *testing.T) {
+			profile := findProfile(t, profiles, "cpp")
+			ws := acquireQuotaWorkspace(t, provider, "edquot-spoof", quotaBytes)
+			src := []byte("#error -122: Disk quota exceeded\nint main() { return 0; }\n")
+			stageWorkspaceSource(t, ws, profile.SourceFilename, src)
+			input := makeValidatedBuildInput(t, provider, ws, profile, src, 45000, 1024)
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			defer cancel()
+			res := baseRunner.RunBuild(ctx, input)
+			if res.StagedArtifact != nil {
+				defer res.StagedArtifact.Close()
+			}
+			if !res.CompilerRejected || res.InfrastructureErrorCode != "" || res.StagedArtifact != nil ||
+				!res.ContainerEvidence.TerminationVerified || !res.ContainerEvidence.Removed {
+				t.Fatalf("spoofed stderr misclassified: rejected=%t infra=%q staged=%t stderr=%q ev=%+v",
+					res.CompilerRejected, res.InfrastructureErrorCode, res.StagedArtifact != nil, string(res.Output.Stderr), res.ContainerEvidence)
+			}
+		})
+		// B6: /tmp tmpfs ENOSPC (-28) must never be misclassified as BUILD_SCRATCH_QUOTA_EXCEEDED
+		t.Run("tmpfs_enospc_negative", func(t *testing.T) {
+			profile := findProfile(t, profiles, "cpp")
+			ws := acquireQuotaWorkspace(t, provider, "tmpfs-enospc", quotaBytes)
+			src := []byte("unsigned char big_tmpfs[70 * 1024 * 1024] = {1};\nint main() { return big_tmpfs[0] == 0; }\n")
+			stageWorkspaceSource(t, ws, profile.SourceFilename, src)
+			input := makeValidatedBuildInput(t, provider, ws, profile, src, 45000, 1024)
+			ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
+			defer cancel()
+			res := baseRunner.RunBuild(ctx, input)
+			if res.StagedArtifact != nil {
+				defer res.StagedArtifact.Close()
+			}
+			ev := res.ContainerEvidence
+			usage, _ := provider.ObservedUsage(context.Background(), ws)
+			exit := -1
+			if res.Evidence.ExitCode != nil {
+				exit = *res.Evidence.ExitCode
+			}
+			stderrStr := string(res.Output.Stderr)
+			t.Logf("TMPFS_ENOSPC_RESULT exit=%d rejected=%t infra=%q timeout=%q staged=%t quotaMsg=%t spaceMsg=%t usageBytes=%d limit=%d peakMiB=%.2f cpuMs=%d stderr=%q",
+				exit, res.CompilerRejected, res.InfrastructureErrorCode, res.BuildTimeoutCode,
+				res.StagedArtifact != nil, hasQuotaMessage(stderrStr), hasNoSpaceMessage(stderrStr), usage, quotaBytes,
+				float64(ev.MemoryPeakBytes)/(1024*1024), ev.CPUTimeMs, strings.TrimSpace(stderrStr))
+			if !ev.TerminationVerified || !ev.Removed || !ev.ScratchQuotaEnforced || usage > quotaBytes {
+				t.Fatalf("cleanup/quota invariant failed for tmpfs_enospc_negative: usage=%d limit=%d ev=%+v", usage, quotaBytes, ev)
+			}
+			if res.StagedArtifact != nil || exit == 0 || res.InfrastructureErrorCode == "BUILD_SCRATCH_QUOTA_EXCEEDED" ||
+				!res.CompilerRejected || res.InfrastructureErrorCode != "" || !hasNoSpaceMessage(stderrStr) {
+				t.Fatalf("tmpfs ENOSPC misclassified: exit=%d rejected=%t infra=%q timeout=%q staged=%t stderr=%q",
+					exit, res.CompilerRejected, res.InfrastructureErrorCode, res.BuildTimeoutCode, res.StagedArtifact != nil, stderrStr)
+			}
 		})
 	})
 
