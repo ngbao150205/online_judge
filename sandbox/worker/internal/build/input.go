@@ -38,7 +38,17 @@ type Limits struct {
 	OutputLimitBytes uint64 `json:"outputLimitBytes"`
 }
 
+type RetryPolicyConfiguration struct {
+	MaxAttempts          uint64   `json:"maxAttempts,omitempty"`
+	PolicyVersion        string   `json:"policyVersion,omitempty"`
+	RequiredCapabilities []string `json:"requiredCapabilities,omitempty"`
+}
+
 type ArtifactConfiguration struct {
+	ArtifactID    string `json:"artifactId,omitempty"`
+	Version       int    `json:"version,omitempty"`
+	ObjectKey     string `json:"objectKey,omitempty"`
+	ManifestKey   string `json:"manifestKey,omitempty"`
 	Platform      string `json:"platform"`
 	ABIProfile    string `json:"abiProfile"`
 	ToolchainHash string `json:"toolchainDigest"`
@@ -46,17 +56,18 @@ type ArtifactConfiguration struct {
 }
 
 type ImmutableConfiguration struct {
-	SchemaVersion     int                   `json:"schemaVersion"`
-	ExecutionID       string                `json:"executionId"`
-	BuildJobID        string                `json:"buildJobId"`
-	BuildAttemptID    string                `json:"buildAttemptId"`
-	FencingGeneration string                `json:"fencingGeneration"`
-	Language          string                `json:"language"`
-	TargetProfile     string                `json:"targetProfile"`
-	PolicyVersion     string                `json:"policyVersion"`
-	DeadlineAt        string                `json:"deadlineAt"`
-	Limits            Limits                `json:"limits"`
-	Artifact          ArtifactConfiguration `json:"artifact"`
+	SchemaVersion     int                       `json:"schemaVersion"`
+	ExecutionID       string                    `json:"executionId"`
+	BuildJobID        string                    `json:"buildJobId"`
+	BuildAttemptID    string                    `json:"buildAttemptId"`
+	FencingGeneration string                    `json:"fencingGeneration"`
+	Language          string                    `json:"language"`
+	TargetProfile     string                    `json:"targetProfile"`
+	PolicyVersion     string                    `json:"policyVersion"`
+	DeadlineAt        string                    `json:"deadlineAt"`
+	RetryPolicy       *RetryPolicyConfiguration `json:"retryPolicy,omitempty"`
+	Limits            Limits                    `json:"limits"`
+	Artifact          ArtifactConfiguration     `json:"artifact"`
 }
 
 // BackendBuildInput mirrors the existing authenticated FetchBuildInput reply.

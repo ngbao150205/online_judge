@@ -160,3 +160,67 @@ func TestValidateBuildInputRejectsUnknownImmutableConfigFields(t *testing.T) {
 		t.Fatal("expected unknown immutable config field to be rejected")
 	}
 }
+
+func TestValidateBuildInputAcceptsBackendImmutableConfigFields(t *testing.T) {
+	cases := []struct {
+		name        string
+		retryPolicy map[string]any
+	}{
+		{
+			name: "acceptance_shape",
+			retryPolicy: map[string]any{
+				"maxAttempts":   1,
+				"policyVersion": "be-2.2-v1",
+			},
+		},
+		{
+			name: "integration_test_shape_with_capabilities",
+			retryPolicy: map[string]any{
+				"maxAttempts":          2,
+				"policyVersion":        "build-claim-test-v1",
+				"requiredCapabilities": []string{"compiler.experimental"},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := validBackendInput(t, "cpp")
+			var config map[string]any
+			if err := json.Unmarshal(raw.ImmutableConfig, &config); err != nil {
+				t.Fatal(err)
+			}
+			config["retryPolicy"] = tc.retryPolicy
+			artifact := config["artifact"].(map[string]any)
+			artifact["artifactId"] = "11111111-1111-4111-8111-111111111111"
+			artifact["version"] = 1
+			artifact["objectKey"] = "artifacts/exec/attempt/payload"
+			artifact["manifestKey"] = "artifacts/exec/attempt/manifest"
+			encoded, err := json.Marshal(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw.ImmutableConfig = encoded
+
+			in, err := ValidateBuildInput(raw)
+			if err != nil {
+				t.Fatalf("expected backend immutableConfig shape to pass, got: %v", err)
+			}
+			if in.Artifact.ArtifactID != "11111111-1111-4111-8111-111111111111" || in.Artifact.Version != 1 ||
+				in.Artifact.ObjectKey != "artifacts/exec/attempt/payload" ||
+				in.Artifact.ManifestKey != "artifacts/exec/attempt/manifest" {
+				t.Fatalf("artifact metadata not preserved: %+v", in.Artifact)
+			}
+
+			artifact["unrecognizedArtifactField"] = true
+			bad, err := json.Marshal(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw.ImmutableConfig = bad
+			if _, err := ValidateBuildInput(raw); err == nil {
+				t.Fatal("expected unknown nested artifact field to be rejected")
+			}
+		})
+	}
+}

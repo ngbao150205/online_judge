@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -113,48 +114,89 @@ func TestContainerdIntegrationB1(t *testing.T) {
 		return dir
 	}
 
+	// Run the historical failure and its signal-handling controls separately
+	// from the acceptance suite. A diagnostic failure still fails go test.
+	if mode := os.Getenv("JUDGE_B1_CPU_DIAGNOSTIC"); mode != "" {
+		scripts := map[string]string{
+			"original":     `rc=0; timeout -k 1s 7s bash -c 'while :; do :; done' || rc=$?; test "$rc" -eq 124`,
+			"natural":      `rc=0; timeout -k 1s 7s bash -c 'exit 42' || rc=$?; test "$rc" -eq 42`,
+			"signal-sleep": `rc=0; timeout -k 1s 7s sleep 30 || rc=$?; test "$rc" -eq 124`,
+		}
+		script, ok := scripts[mode]
+		if !ok {
+			t.Fatalf("unknown JUDGE_B1_CPU_DIAGNOSTIC=%q", mode)
+		}
+		ws := mkWS(t)
+		prep, in := makeSpec(t, "cpu-diagnostic", ws, 128, 32, "bash",
+			[]string{"-c", "set -eu; " + script + "; echo CPU_WORKLOAD_COMPLETED"}, nil)
+		prep.CPUQuotaMicros = 25000
+		in.Plan.Resources.CPUQuotaMilli = 250
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		res := rt.RunBuildWithClient(ctx, client, prep, in, imageRef, ws)
+		requireB1CPUCompletion(t, res, "CPU_WORKLOAD_COMPLETED")
+		return
+	}
+
 	t.Run("d1_s1_host_cpu_quota", func(t *testing.T) {
 		ws := mkWS(t)
-
-		script := `set -eu; rc=0; timeout -k 1s 7s bash -c 'while :; do :; done' || rc=$?; test "$rc" -eq 124; echo CPU_WORKLOAD_COMPLETED`
-
-		prep, in := makeSpec(
-			t, "d1-cpu-host", ws, 128, 32,
-			"bash", []string{"-c", script}, nil,
-		)
-
-		prep.CPUQuotaMicros = 25000
-		prep.CPUPeriodMicros = 100000
-		in.Plan.Resources.CPUQuotaMilli = 250
-
-		ctx, cancel := context.WithTimeout(
-			context.Background(), 15*time.Second,
-		)
-		defer cancel()
-
-		start := time.Now()
-
-		res := rt.RunBuildWithClient(
-			ctx, client, prep, in, imageRef, ws,
-		)
-
-		t.Logf("elapsed=%s cpuMs=%d stdout=%q stderr=%q",
-			time.Since(start),
-			res.ContainerEvidence.CPUTimeMs,
-			string(res.Output.Stdout),
-			string(res.Output.Stderr),
-		)
-
-		if res.InfrastructureErrorCode != "" ||
-			res.ConfigurationErrorCode != "" ||
-			res.CompilerRejected ||
-			!res.ContainerEvidence.Removed ||
-			!strings.Contains(string(res.Output.Stdout),
-				"CPU_WORKLOAD_COMPLETED") {
-			t.Fatal("CPU workload or sandbox cleanup failed")
+		t.Cleanup(func() {
+			if err := os.RemoveAll(ws); err != nil {
+				t.Errorf("remove CPU test workspace: %v", err)
+			}
+			if _, err := os.Lstat(ws); !os.IsNotExist(err) {
+				t.Errorf("CPU test workspace still exists or cannot be verified: %v", err)
+			}
+		})
+		if err := os.WriteFile(filepath.Join(ws, "cpu.c"), []byte(b1CPUWorkload), 0644); err != nil {
+			t.Fatal(err)
 		}
 
-		t.Log("D1_G4_CPU_WORKLOAD_COMPLETED")
+		prep, in := makeSpec(t, "cpu-compile", ws, 128, 32, "gcc",
+			[]string{"-O2", "-o", "/workspace/cpu", "/workspace/cpu.c"}, nil)
+		compileCtx, cancelCompile := context.WithTimeout(context.Background(), 15*time.Second)
+		compiled := rt.RunBuildWithClient(compileCtx, client, prep, in, imageRef, ws)
+		cancelCompile()
+		requireB1CPUCompletion(t, compiled, "")
+
+		native := client.(*nativeContainerdClient)
+		run := func(name string, quota int64) b1CPUSample {
+			t.Helper()
+			prep, in := makeSpec(t, name, ws, 128, 32, "/workspace/cpu", nil, nil)
+			prep.CPUQuotaMicros = quota
+			in.Plan.Resources.CPUQuotaMilli = uint64(quota / 100)
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			sampleDone := make(chan b1CPUSample, 1)
+			id, err := containerIDForAttempt(prep.Attempt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() { sampleDone <- sampleB1CPU(ctx, native, id) }()
+			res := rt.RunBuildWithClient(ctx, client, prep, in, imageRef, ws)
+			cancel()
+			sample := <-sampleDone
+			requireB1CPUCompletion(t, res, "CPU_WORKLOAD_COMPLETED")
+			t.Logf("%s cpu.max=%q usage_usec=%d nr_throttled=%d throttled_usec=%d",
+				name, sample.max, sample.usage, sample.throttled, sample.throttledUS)
+			if sample.max != fmt.Sprintf("%d 100000", quota) || sample.usage == 0 ||
+				res.ContainerEvidence.CPUTimeMs < 700 || (res.ContainerEvidence.CPUTimeMs+1)*1000 < sample.usage {
+				t.Fatalf("%s: incorrect cpu.max or missing/inconsistent CPU accounting", name)
+			}
+			events, err := os.ReadFile(filepath.Join(sample.dir, "cgroup.events"))
+			if !os.IsNotExist(err) && (err != nil || !strings.Contains(string(events), "populated 0\n")) {
+				t.Fatalf("%s: task cgroup still populated or cleanup unverified: %q, %v", name, events, err)
+			}
+			return sample
+		}
+		control := run("cpu-control", 100000)
+		limited := run("cpu-limited", 25000)
+		// Compare kernel counters for the same single-threaded workload. Allow
+		// control throttling from runtime/emulator overhead and sampling lag.
+		if limited.throttled <= control.throttled || limited.throttledUS <= control.throttledUS ||
+			limited.throttledUS-control.throttledUS < 250000 {
+			t.Fatalf("250m quota did not materially increase kernel throttling: control=%+v limited=%+v", control, limited)
+		}
 	})
 
 	t.Run("d1_s5_seccomp_apparmor", func(t *testing.T) {
@@ -541,4 +583,105 @@ func TestContainerdIntegrationB1(t *testing.T) {
 		}
 		t.Logf("PASS btrfs_qgroup qgroup=%s stderr=%q", qgroup, strings.TrimSpace(string(res.Output.Stderr)))
 	})
+}
+
+// The volatile recurrence produces real CPU work. The thread CPU clock keeps
+// the work budget independent of scheduler delays and emulation speed.
+const b1CPUWorkload = `
+#include <stdint.h>
+#include <stdio.h>
+#include <time.h>
+
+static int64_t cpu_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return -1;
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+int main(void) {
+    volatile uint64_t state = 1;
+    const int64_t start = cpu_ns();
+    if (start < 0) return 2;
+    for (;;) {
+        for (unsigned i = 0; i < 4096; i++)
+            state = state * UINT64_C(6364136223846793005) + 1;
+        const int64_t now = cpu_ns();
+        if (now < start) return 2;
+        if (now - start >= 750000000) break;
+    }
+    puts("CPU_WORKLOAD_COMPLETED");
+    return 0;
+}
+`
+
+type b1CPUSample struct {
+	dir, max                      string
+	usage, throttled, throttledUS uint64
+}
+
+func sampleB1CPU(ctx context.Context, client *nativeContainerdClient, id string) b1CPUSample {
+	ctx = client.nsCtx(ctx)
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	var latest b1CPUSample
+	for {
+		select {
+		case <-ctx.Done():
+			return latest
+		case <-ticker.C:
+			if latest.dir == "" {
+				container, err := client.client.LoadContainer(ctx, id)
+				if err != nil {
+					continue
+				}
+				task, err := container.Task(ctx, nil)
+				if err != nil {
+					continue
+				}
+				dir := readProcessCgroupV2Path(task.Pid())
+				if dir == "" {
+					continue
+				}
+				latest.dir = dir
+			}
+			max, maxErr := os.ReadFile(filepath.Join(latest.dir, "cpu.max"))
+			stats, statErr := os.ReadFile(filepath.Join(latest.dir, "cpu.stat"))
+			if maxErr != nil || statErr != nil {
+				continue
+			}
+			values := make(map[string]uint64)
+			for _, line := range strings.Split(string(stats), "\n") {
+				fields := strings.Fields(line)
+				if len(fields) == 2 {
+					if value, err := strconv.ParseUint(fields[1], 10, 64); err == nil {
+						values[fields[0]] = value
+					}
+				}
+			}
+			usage, haveUsage := values["usage_usec"]
+			throttled, haveCount := values["nr_throttled"]
+			throttledUS, haveDuration := values["throttled_usec"]
+			if haveUsage && haveCount && haveDuration {
+				latest = b1CPUSample{latest.dir, strings.Join(strings.Fields(string(max)), " "), usage, throttled, throttledUS}
+			}
+		}
+	}
+}
+
+func requireB1CPUCompletion(t *testing.T, res SandboxResult, marker string) {
+	t.Helper()
+	exit := "unobserved"
+	if res.Evidence.ExitCode != nil {
+		exit = strconv.Itoa(*res.Evidence.ExitCode)
+	}
+	t.Logf("task duration=%s cpuMs=%d exit=%s stdout=%q stderr=%q", time.Duration(res.Evidence.DurationNanos),
+		res.ContainerEvidence.CPUTimeMs, exit, res.Output.Stdout, res.Output.Stderr)
+	if res.InfrastructureErrorCode != "" || res.ConfigurationErrorCode != "" || res.BuildTimeoutCode != "" ||
+		res.CompilerRejected || res.Evidence.ExitCode == nil || *res.Evidence.ExitCode != 0 ||
+		res.Evidence.Signal != "" || !res.ContainerEvidence.TerminationVerified || !res.ContainerEvidence.Removed ||
+		!res.Evidence.ProcessGroupGone || !strings.Contains(string(res.Output.Stdout), marker) ||
+		strings.Contains(string(res.Output.Stderr), "Segmentation fault") {
+		t.Fatalf("CPU workload or cleanup failed: infra=%q config=%q timeout=%q evidence=%+v container=%+v",
+			res.InfrastructureErrorCode, res.ConfigurationErrorCode, res.BuildTimeoutCode, res.Evidence, res.ContainerEvidence)
+	}
 }
