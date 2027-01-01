@@ -1426,7 +1426,7 @@ func (s *BuildSessionStore) ReleaseWorkspaceHandler() OperationHandler {
 			s.mu.Unlock()
 			return OperationResult{StatusCode: http.StatusOK, Data: resp}, nil
 		}
-		if ws.state == "BUILDING" || ws.state == "UNRESOLVED" || len(ws.activeUseLeases) > 0 {
+		if ws.state == "BUILDING" || ws.state == "RELEASING" || ws.state == "UNRESOLVED" || len(ws.activeUseLeases) > 0 {
 			s.mu.Unlock()
 			return OperationResult{}, fmt.Errorf("%w: workspace in use or unresolved", ErrProtocolRequest)
 		}

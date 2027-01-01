@@ -473,3 +473,102 @@ export async function settleHostLaunchGrant(
   if (releasedSlots > 0) recordBuildSlotsReleased('settle', releasedSlots);
   return outcome;
 }
+
+export type PregrantWorkspaceSettlement = {
+  agentInstanceId: string;
+  hostBootId: string;
+  fencingEpoch: string;
+  executionId: string;
+  buildJobId: string;
+  buildAttemptId: string;
+  generation: string;
+  workerId: string;
+  workspaceAuthorizationId: string;
+  workspaceId: string;
+  cleanupReference: string;
+};
+
+/** Called by the active Host Agent after durable workspace removal. The same
+ * authority locks as issuance make proving no grant and fencing atomic. */
+export async function settlePregrantWorkspace(
+  principal: HostAgentPrincipal,
+  input: PregrantWorkspaceSettlement,
+  settings: Pick<GrantSettings, 'db'>,
+) {
+  const generation = positive(input.generation);
+  positive(input.fencingEpoch);
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(input.cleanupReference)) fail(400, 'REQUEST_INVALID');
+  const evidenceId = `pregrant-cleanup:${input.workspaceAuthorizationId}`;
+  const result = await settings.db.$transaction(async tx => {
+    const authority = await lockAuthority(tx, principal, input);
+    const { job, attempt, reservation, authorization } = authority;
+    if (callerCode(principal, input, authority, await clock(tx))) fail(409, 'STALE_AGENT_INSTANCE');
+    if (!authority.parent || !job || job.executionId !== input.executionId ||
+        !attempt || attempt.buildJobId !== input.buildJobId || attempt.generation !== generation ||
+        !authorization || authorization.decision !== 'AUTHORIZED' ||
+        authorization.executionId !== input.executionId || authorization.buildJobId !== input.buildJobId ||
+        authorization.buildAttemptId !== input.buildAttemptId || authorization.generation !== generation ||
+        authorization.workspaceId !== input.workspaceId || authorization.workerId !== input.workerId ||
+        attempt.workerId !== input.workerId || attempt.workerBootId !== authorization.workerBootId ||
+        attempt.leaseId !== authorization.leaseId) {
+      return fail(409, 'PREGRANT_AUTHORITY_MISMATCH');
+    }
+    // A replacement incarnation on the same authenticated host can attest
+    // cleanup from the host-local journal. The original authorization is immutable.
+    const evidence = sha256(JSON.stringify([principal.hostId, input.executionId, input.buildJobId,
+      input.buildAttemptId, input.generation, input.workspaceAuthorizationId, input.workspaceId,
+      input.workerId, reservation?.id ?? null, input.cleanupReference]));
+    const prior = await tx.runtimeSettlementEvidence.findUnique({ where: { evidenceId } });
+    if (prior) {
+      if (!eq(prior.evidenceDigest, evidence)) fail(409, 'PREGRANT_EVIDENCE_CONFLICT');
+      return { replayed: true, evidenceId, released: 0 };
+    }
+    if (job.currentAttemptId !== input.buildAttemptId || job.currentGeneration !== generation ||
+        !reservation || reservation.executionId !== input.executionId || reservation.buildAttemptId !== input.buildAttemptId ||
+        reservation.workerId !== input.workerId || reservation.generation !== generation || reservation.pool !== 'BUILD' ||
+        reservation.profile !== job.profile || reservation.status !== 'CLAIMED' || attempt.settlementStatus === 'SETTLED' ||
+        !['RUNNING', 'FAILED', 'CANCELLED'].includes(job.status)) {
+      return fail(409, 'PREGRANT_RESERVATION_MISMATCH');
+    }
+    const buildAttempt = await tx.buildAttempt.findUniqueOrThrow({ where: { id: input.buildAttemptId } });
+    if (await tx.hostLaunchGrant.findFirst({
+      where: { buildAttemptId: input.buildAttemptId, generation }, select: { id: true },
+    })) return fail(409, 'PREGRANT_GRANT_EXISTS');
+    if (await tx.hostWorkspaceAuthorization.count({
+      where: { buildAttemptId: input.buildAttemptId, generation, decision: 'AUTHORIZED' },
+    }) !== 1) return fail(409, 'PREGRANT_WORKSPACE_AMBIGUOUS');
+
+    const now = await clock(tx);
+    // The legacy launchGrantedAt column is written by Claim. Fence before
+    // inserting evidence so the legacy trigger can verify the fenced branch.
+    // Under the attempt lock, an absent JHLP grant proves no process existed.
+    if (!buildAttempt.fencedAt) {
+      await tx.buildAttempt.update({ where: { id: input.buildAttemptId }, data: { fencedAt: now } });
+    }
+    await tx.runtimeSettlementEvidence.create({ data: {
+      evidenceId, evidenceRef: evidenceId, evidenceDigest: Uint8Array.from(evidence),
+      executionId: input.executionId, buildAttemptId: input.buildAttemptId, generation,
+      runtimeIdentity: buildAttempt.runtimeIdentity, noLaunchVerified: buildAttempt.launchGrantedAt === null,
+      fencingVerified: true, terminationVerified: true,
+      resourceCleanupVerified: true, settlement: 'SETTLED',
+    } });
+    await tx.buildAttempt.update({ where: { id: input.buildAttemptId }, data: {
+      terminationVerifiedAt: buildAttempt.terminationVerifiedAt ?? now, completedAt: buildAttempt.completedAt ?? now,
+      outcome: buildAttempt.outcome ?? 'SYSTEM_ERROR', settlementStatus: 'SETTLED', version: { increment: 1 },
+    } });
+    if (job.status === 'RUNNING') {
+      await tx.buildJob.update({ where: { id: input.buildJobId }, data: {
+        status: 'FAILED', failureKind: 'SYSTEM_ERROR', failureCode: 'PREGRANT_WORKSPACE_RELEASED',
+        completedAt: now, version: { increment: 1 },
+      } });
+    }
+    await tx.executionArtifact.updateMany({ where: { buildAttemptId: input.buildAttemptId, lifecycle: 'BUILDING' },
+      data: { lifecycle: 'FAILED', quarantineCause: 'PREGRANT_WORKSPACE_RELEASED', versionGuard: { increment: 1 } } });
+    const released = await tx.executionReservation.updateMany({ where: { id: reservation.id, status: 'CLAIMED' },
+      data: { status: 'RELEASED', releasedAt: now, evidenceRef: evidenceId } });
+    if (released.count !== 1) fail(409, 'PREGRANT_RESERVATION_MISMATCH');
+    return { replayed: false, evidenceId, released: released.count };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+  if (result.released) recordBuildSlotsReleased('settle', result.released);
+  return { replayed: result.replayed, settlementEvidenceId: result.evidenceId };
+}

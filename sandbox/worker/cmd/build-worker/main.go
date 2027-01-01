@@ -265,19 +265,12 @@ func stageSourceFile(workspaceDir, relPath string, payload []byte) error {
 	n, writeErr := f.Write(payload)
 	syncErr := f.Sync()
 	closeErr := f.Close()
-	if writeErr != nil {
-		return fmt.Errorf("write staged source file: %w", writeErr)
+	if writeErr == nil && n != len(payload) {
+		writeErr = errors.New("short write")
 	}
-	if n != len(payload) {
-		return errors.New("short write while staging source file")
-	}
-	if syncErr != nil {
-		return fmt.Errorf("sync staged source file: %w", syncErr)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("close staged source file: %w", closeErr)
-	}
-	return nil
+	// Durability errors can arrive at sync or close rather than write.
+	return errors.Join(wrapSourceStageError("write", writeErr),
+		wrapSourceStageError("sync", syncErr), wrapSourceStageError("close", closeErr))
 }
 
 func newUUIDv4() (string, error) {
@@ -544,7 +537,34 @@ func executeAttempt(
 		}
 		cleanupEndUse = endUse
 		if err := stageSourceFile(ws.WorkerPath, srcRelPath, inputResp.GetSource()); err != nil {
-			return attemptOutcome{}, err
+			classified := classifyWorkspaceSourceError(err, ws.Quota)
+			var quotaErr *scratchQuotaExceededError
+			if !errors.As(classified, &quotaErr) {
+				return outcome, classified
+			}
+			// This commits a failed outcome only. The Host Agent publishes
+			// verified cleanup independently from its durable journal.
+			slots.EnterSettling(attempt.attemptID)
+			response, reportErr := client.ReportBuildResult(workCtx, &workerv1.ReportBuildResultRequest{
+				Connection: connection, Attempt: ref,
+				RequestId: fmt.Sprintf("bw-report-%s-g%d", attempt.attemptID, attempt.generation),
+				EventId:   fmt.Sprintf("build-result:%s:%d", attempt.attemptID, attempt.generation),
+				LeaseId:   claim.GetLeaseId(), LeaseToken: claim.GetLeaseToken(),
+				Status:      workerv1.BuildResultStatus_BUILD_RESULT_SYSTEM_ERROR,
+				FailureCode: buildScratchQuotaExceeded,
+			})
+			if reportErr != nil {
+				return outcome, errors.Join(classified, fmt.Errorf("report source staging failure: %w", reportErr))
+			}
+			if _, receiptErr := validateBuildReportReceipt(workerv1.BuildResultStatus_BUILD_RESULT_SYSTEM_ERROR, response); receiptErr != nil {
+				return outcome, errors.Join(classified, receiptErr)
+			}
+			outcome.BuildStatus = "SYSTEM_ERROR"
+			outcome.ArtifactLifecycle = response.GetArtifactLifecycle()
+			outcome.BuildJobStatus = response.GetBuildJobStatus()
+			outcome.ReportDisposition = response.GetDisposition().String()
+			return outcome, &attemptOutcomeReportedError{disposition: response.GetDisposition(),
+				safeErrorCode: response.GetSafeErrorCode(), err: classified}
 		}
 		if err := endUse(); err != nil {
 			cleanupFailed = true

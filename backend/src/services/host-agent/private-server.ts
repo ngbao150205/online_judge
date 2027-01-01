@@ -13,7 +13,7 @@ import {
   activateHostAgent, authorizeWorkspace, heartbeatHostAgent, HostAgentError,
   registerHostAgent, type HostAgentPrincipal, type HostAgentSettings,
 } from './registration.service.js';
-import { consumeHostLaunchGrant, issueHostLaunchGrant, settleHostLaunchGrant, type GrantSettings } from './launch-grant.service.js';
+import { consumeHostLaunchGrant, issueHostLaunchGrant, settleHostLaunchGrant, settlePregrantWorkspace, type GrantSettings } from './launch-grant.service.js';
 import { acknowledgeHostAgentCommand, pollHostAgentCommands, reportHostAgentCommandSettlement } from './command.service.js';
 import { reconcileReportedHostAgentSettlements } from './settlement-reconciler.js';
 import { parseStrictJson, StrictJsonError } from './strict-json.js';
@@ -53,6 +53,11 @@ const grantSettleSchema = z.object({
   agentInstanceId: CANONICAL_UUID, hostBootId: CANONICAL_UUID, fencingEpoch: POSITIVE_DECIMAL,
   evidenceDigestHex: HEX256, evidenceReference: OPAQUE,
   releaseReason: z.enum(['BUILD_COMPLETE', 'BUILD_FAILED', 'CANCELLED', 'RECOVERY']),
+}).strict();
+const pregrantSettlementSchema = z.object({
+  agentInstanceId: CANONICAL_UUID, hostBootId: CANONICAL_UUID, fencingEpoch: POSITIVE_DECIMAL,
+  executionId: CANONICAL_UUID, buildJobId: CANONICAL_UUID, buildAttemptId: CANONICAL_UUID, generation: POSITIVE_DECIMAL,
+  workspaceAuthorizationId: CANONICAL_UUID, workspaceId: CANONICAL_UUID, workerId: OPAQUE, cleanupReference: OPAQUE,
 }).strict();
 const grantConsumeSchema = z.object({
   requestId: OPAQUE, agentInstanceId: CANONICAL_UUID, hostBootId: CANONICAL_UUID, fencingEpoch: POSITIVE_DECIMAL,
@@ -185,6 +190,7 @@ export async function createHostAgentPrivateServer(settings: PrivateHostAgentSer
       '/internal/host-agent/v1/registration/register': { schema: registrationSchema, run: (p, b) => registerHostAgent(p, b, settings) },
       '/internal/host-agent/v1/registration/activate': { schema: activationSchema, run: (p, b) => activateHostAgent(p, b, settings) },
       '/internal/host-agent/v1/registration/heartbeat': { schema: heartbeatSchema, run: (p, b) => heartbeatHostAgent(p, b, settings) },
+      '/internal/host-agent/v1/workspaces/settle-pregrant': { schema: pregrantSettlementSchema, run: (p, b) => settlePregrantWorkspace(p, b, settings) },
       '/internal/host-agent/v1/workspaces/authorize': { schema: authorizationSchema, run: (p, b) => authorizeWorkspace(p, b, settings) },
       '/internal/host-agent/v1/commands/poll': { schema: commandsPollSchema, run: (p, b) => pollHostAgentCommands(p, b, settings) },
     };

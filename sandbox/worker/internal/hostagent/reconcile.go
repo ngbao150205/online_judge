@@ -93,7 +93,15 @@ func ReconcileStartup(ctx context.Context, j *Journal, cfg ReconcileConfig) (Pen
 				EffectiveLimitBytes: ws.EffectiveLimitBytes,
 				QgroupIdentity:      ws.ScratchQgroup,
 			}
-			if err := cfg.ScratchProvider.Release(ctx, sw); err == nil {
+			err := cfg.ScratchProvider.Release(ctx, sw)
+			if err != nil && ws.State == WorkspaceStateReleasing {
+				if verifier, ok := cfg.ScratchProvider.(interface {
+					ConfirmReleased(context.Context, build.ScratchWorkspace) error
+				}); ok {
+					err = verifier.ConfirmReleased(ctx, sw)
+				}
+			}
+			if err == nil {
 				_ = j.MarkWorkspaceReleased(ctx, ws.WorkspaceID, "recovery:btrfs:"+ws.ScratchQgroup+":removed")
 			}
 		}

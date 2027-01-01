@@ -98,6 +98,10 @@ CREATE TABLE IF NOT EXISTS workspace_entries (
 );
 CREATE INDEX IF NOT EXISTS idx_workspace_entries_state ON workspace_entries(state);
 
+CREATE TABLE IF NOT EXISTS pregrant_cleanup_receipts (
+	workspace_id TEXT PRIMARY KEY REFERENCES workspace_entries(workspace_id) ON DELETE RESTRICT
+);
+
 CREATE TABLE IF NOT EXISTS run_entries (
 	run_id TEXT PRIMARY KEY,
 	workspace_id TEXT NOT NULL REFERENCES workspace_entries(workspace_id) ON DELETE RESTRICT,

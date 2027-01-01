@@ -45,8 +45,9 @@ type AcquireWorkspaceRequest struct {
 }
 
 type AcquireWorkspaceResponse struct {
-	WorkspaceID string `json:"workspaceId"`
-	WorkerPath  string `json:"workerPath,omitempty"`
+	WorkspaceID string                 `json:"workspaceId"`
+	WorkerPath  string                 `json:"workerPath,omitempty"`
+	Quota       workspaceQuotaEvidence `json:"quota"`
 }
 
 type BeginWorkspaceUseResponse struct {

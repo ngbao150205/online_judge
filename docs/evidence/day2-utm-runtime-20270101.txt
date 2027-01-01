@@ -191,3 +191,15 @@ ok  	kltn-worker/internal/hostagent	22.156s
 
 ### BINFMT_SNAPSHOT_20270101:
 enabled interpreter /usr/local/libexec/qemu-x86_64-static-8.2.3 flags: POF offset 0 magic 7f454c4602010100000000000000000002003e00 mask fffffffffffefefcfffffffffffffffffeffffff
+
+### D2-E.1 real Worker source staging on UTM
+Guest HEAD d8b21bac844a69d85713275fb6dfc2a93cf3f70a with D2-E.1 working-tree changes.
+Source: /tmp/spv2-d2e-source-staging-20270101-074525.log (read over SSH).
+f6614635421e5ba73b34322351cb89ccc94fc84c9c53b5cfe811351796a56526  sandbox/worker/cmd/build-worker/source_staging.go
+c3edf7ea9c9fbfd1e1ddbdc8487bf266975f91d40eb12a6fd701e945bc0dbe30  sandbox/worker/cmd/build-worker/source_staging_linux_test.go
+=== RUN   TestStageSourceWithRealScratchQuota
+    source_staging_linux_test.go:81: verified BUILD_SCRATCH_QUOTA_EXCEEDED qgroup=0/341 usage=33538048 limit=33554432
+--- PASS: TestStageSourceWithRealScratchQuota (0.35s)
+PASS
+ok      kltn-worker/cmd/build-worker    0.357s
+The operator reported exit 0 and a post-test inventory with no containers, tasks or scratch subvolumes, only root qgroup 0/5, and no ongoing quota rescan. One persistent zero-byte lock file remained. The post-test inventory is operator-supplied evidence.

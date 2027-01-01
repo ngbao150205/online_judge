@@ -20,7 +20,8 @@ import grpc, { ServerCredentials, status } from '@grpc/grpc-js';
 import protoLoader from '@grpc/proto-loader';
 import { workerGatewayHandlers } from '../dist/src/grpc/worker-server.js';
 import { activateHostAgent, authorizeWorkspace, registerHostAgent, HostAgentError } from '../dist/src/services/host-agent/registration.service.js';
-import { issueHostLaunchGrant, consumeHostLaunchGrant } from '../dist/src/services/host-agent/launch-grant.service.js';
+import { issueHostLaunchGrant, consumeHostLaunchGrant, settleHostLaunchGrant, settlePregrantWorkspace } from '../dist/src/services/host-agent/launch-grant.service.js';
+import { buildSlotsReleasedTotal } from '../dist/src/monitoring/metrics.js';
 import { reclaimExpiredBuildLeases } from '../dist/src/services/build/build-dispatcher.service.js';
 
 const image = 'sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1';
@@ -232,7 +233,7 @@ test('Submission Pipeline V2 ReportBuildResult acceptance', {skip: process.env.R
         grantSettings
       );
 
-      return x;
+      return { ...x, grantId: grant.grantId };
     }
 
     function makeReport(x, reportedStatus=OK) {
@@ -331,6 +332,148 @@ test('Submission Pipeline V2 ReportBuildResult acceptance', {skip: process.env.R
 
     let baseline, baselineReq;
 
+    async function settledSlots() {
+      return (await buildSlotsReleasedTotal.get()).values.find(metric => metric.labels.reason === 'settle').value;
+    }
+
+    function pregrantEvidence(x, auth) {
+      return { agentInstanceId, hostBootId, fencingEpoch: '1', executionId: x.executionId,
+        buildJobId: x.buildJobId, buildAttemptId: x.attemptId, generation: '1',
+        workerId, workspaceAuthorizationId: auth.authorizationId, workspaceId: auth.workspaceId,
+        cleanupReference: 'dir:' + auth.workspaceId + ':removed' };
+    }
+
+    await t.test('PG-PRE capacity=1, outcome alone, authenticated cleanup, replay and late grant', async () => {
+      await pool.query(`UPDATE worker_registrations SET "resourceCapacity"='{"maxSlots":1}' WHERE "workerId"=$1`, [workerId]);
+      try {
+        const x = await claimed('pre-capacity-a');
+        const auth = await authorized(x);
+        const evidence = pregrantEvidence(x, auth);
+        const dbBefore = await state(x);
+        assert.equal(dbBefore.grants.length, 0);
+        const blocked = await createBuildFixture('int main(){}', 'pre-blocked', { retryBudget: 0 });
+        const claimNext = () => unary('claimBuildAttempt', { connection,
+          attempt: { executionId: blocked.executionId, buildJobId: blocked.buildJobId, attemptId: blocked.attemptId, fencingGeneration: '1' },
+          requestId: 'pre-capacity-b-claim', idempotencyKey: 'pre-capacity-b-claim', targetProfile: buildProfile });
+        assert.equal((await claimNext()).disposition, 'NO_CAPACITY');
+        await assert.rejects(report(makeReport(x)), err =>
+          err.code === status.FAILED_PRECONDITION && err.details.includes('BUILD_SUCCESS_REQUIRES_CONSUMED_GRANT'));
+        const req = makeReport(x, 'BUILD_RESULT_SYSTEM_ERROR');
+        req.failureCode = 'BUILD_SCRATCH_QUOTA_EXCEEDED';
+        accepted(await report(req), 'FAILED', 'FAILED');
+        const afterReport = await state(x);
+        committed(afterReport, x, req, false);
+        assert.equal((await claimNext()).disposition, 'NO_CAPACITY');
+        assert.equal((await report(req)).disposition, 'DUPLICATE');
+        for (const [caller, payload] of [
+          [{ ...principal, hostId: 'wrong-host' }, evidence],
+          [principal, { ...evidence, fencingEpoch: '2' }],
+          [principal, { ...evidence, workspaceId: randomUUID() }],
+          [principal, { ...evidence, generation: '2' }],
+        ]) {
+          await assert.rejects(settlePregrantWorkspace(caller, payload, hostSettings), HostAgentError);
+        }
+        assert.deepEqual(await state(x), afterReport);
+        const releasedBefore = await settledSlots();
+        const results = await Promise.all([
+          settlePregrantWorkspace(principal, evidence, hostSettings),
+          settlePregrantWorkspace(principal, evidence, hostSettings),
+        ]);
+        assert.deepEqual(results.map(r => r.replayed).sort(), [false, true]);
+        assert.equal(await settledSlots(), releasedBefore + 1);
+        const done = await state(x);
+        assert.equal(done.attempt.settlementStatus, 'SETTLED');
+        assert.equal(done.reservations[0].status, 'RELEASED');
+        assert.equal(done.evidence.length, 1);
+        assert.equal(done.evidence[0].fencingVerified, true);
+        assert.equal(done.evidence[0].terminationVerified, true);
+        assert.equal(done.job.failureCode, req.failureCode);
+        assert.equal(done.grants.length, 0);
+        assert.equal(await client.buildAttempt.count({ where: { buildJobId: x.buildJobId } }), 1);
+        await assert.rejects(issued(x, auth), HostAgentError);
+        await assert.rejects(settlePregrantWorkspace(principal, { ...evidence, cleanupReference: 'conflicting:reference' }, hostSettings),
+          err => err.code === 'PREGRANT_EVIDENCE_CONFLICT');
+        assert.equal((await report(req)).disposition, 'DUPLICATE');
+        assert.deepEqual(await state(x), done);
+        const next = await claimNext();
+        assert.equal(next.disposition, 'CLAIMED');
+        const y = { ...blocked, claim: next, common: { ...x.common, executionId: blocked.executionId, buildJobId: blocked.buildJobId,
+          buildAttemptId: blocked.attemptId, leaseId: next.leaseId, leaseToken: next.leaseToken } };
+        const nextAuth = await authorized(y);
+        await settlePregrantWorkspace(principal, pregrantEvidence(y, nextAuth), hostSettings);
+        assert.equal((await state(y)).job.failureCode, 'PREGRANT_WORKSPACE_RELEASED');
+        const settledWithoutReport = await state(y);
+        const late = makeReport(y, 'BUILD_RESULT_SYSTEM_ERROR');
+        late.failureCode = 'BUILD_SCRATCH_QUOTA_EXCEEDED';
+        assert.equal((await report(late)).disposition, 'REJECTED');
+        assert.deepEqual(await state(y), settledWithoutReport);
+      } finally {
+        await pool.query(`UPDATE worker_registrations SET "resourceCapacity"='{"maxSlots":32}' WHERE "workerId"=$1`, [workerId]);
+      }
+    });
+
+    await t.test('PG-PRE issuance versus cleanup, and reclaim versus authenticated cleanup', async () => {
+      const x = await claimed('pre-issue-race');
+      const auth = await authorized(x);
+      const outcomes = await Promise.allSettled([
+        issued(x, auth), settlePregrantWorkspace(principal, pregrantEvidence(x, auth), hostSettings),
+      ]);
+      assert.equal(outcomes.filter(r => r.status === 'fulfilled').length, 1);
+      const raced = await state(x);
+      if (raced.grants.length) {
+        assert.equal(raced.reservations[0].status, 'CLAIMED');
+        assert.equal(raced.evidence.length, 0);
+        await expire(x);
+        await reclaim();
+      } else {
+        assert.equal(raced.reservations[0].status, 'RELEASED');
+        assert.equal(raced.evidence.length, 1);
+      }
+
+      const y = await claimed('pre-reclaim-race');
+      const yAuth = await authorized(y);
+      await expire(y);
+      await Promise.all([reclaim(), settlePregrantWorkspace(principal, pregrantEvidence(y, yAuth), hostSettings)]);
+      const settled = await state(y);
+      assert.equal(settled.attempt.settlementStatus, 'SETTLED');
+      assert.equal(settled.reservations[0].status, 'RELEASED');
+      assert.equal(settled.evidence.length, 1);
+    });
+
+    await t.test('PG-PRE Stop, cleanup rollback and replay after simulated lost acknowledgement', async () => {
+      const x = await claimed('pre-stop-rollback');
+      const auth = await authorized(x);
+      const staged = makeReport(x, 'BUILD_RESULT_SYSTEM_ERROR');
+      staged.failureCode = 'BUILD_SCRATCH_QUOTA_EXCEEDED';
+      const [stopped, reported] = await Promise.all([
+        stopExecutionService({ userId: ids.user, executionId: x.executionId, cancellationId: 'pre-stop' }, client),
+        report(staged),
+      ]);
+      assert.equal(stopped.closed, true);
+      assert.ok(['ACCEPTED', 'REJECTED'].includes(reported.disposition));
+      const evidence = pregrantEvidence(x, auth);
+      const before = await state(x);
+      const releasedBefore = await settledSlots();
+      await pool.query(`CREATE FUNCTION d2e_abort_pregrant_release() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN IF NEW."evidenceRef" LIKE 'pregrant-cleanup:%' THEN RAISE EXCEPTION 'pregrant rollback fixture'; END IF; RETURN NEW; END $$;
+        CREATE TRIGGER d2e_abort_pregrant_release BEFORE UPDATE ON execution_reservations
+        FOR EACH ROW EXECUTE FUNCTION d2e_abort_pregrant_release()`);
+      try {
+        await assert.rejects(settlePregrantWorkspace(principal, evidence, hostSettings), /pregrant rollback fixture/);
+        assert.deepEqual(await state(x), before);
+        assert.equal(await settledSlots(), releasedBefore);
+      } finally {
+        await pool.query('DROP TRIGGER d2e_abort_pregrant_release ON execution_reservations; DROP FUNCTION d2e_abort_pregrant_release()');
+      }
+      await settlePregrantWorkspace(principal, evidence, hostSettings);
+      const after = await state(x);
+      assert.equal(after.reservations[0].status, 'RELEASED');
+      assert.equal(after.evidence.length, 1);
+      assert.equal((await settlePregrantWorkspace(principal, evidence, hostSettings)).replayed, true);
+      assert.deepEqual(await state(x), after);
+      assert.equal(await settledSlots(), releasedBefore + 1);
+    });
+
     await t.test('BR-01 success commits verified AMD64 artifact',async()=>{
       baseline=await fixture('br01-success');
       baselineReq=makeReport(baseline);
@@ -423,6 +566,43 @@ test('Submission Pipeline V2 ReportBuildResult acceptance', {skip: process.env.R
         assert.equal(s.job.failureCode,scenario.code);
       });
     }
+
+    await t.test('BR-D2E trusted resource error rejects artifact and leaves settlement independent', async () => {
+      const x = await fixture('br-d2e-scratch-quota');
+      const req = makeReport(x, 'BUILD_RESULT_SYSTEM_ERROR');
+      req.failureCode = 'BUILD_SCRATCH_QUOTA_EXCEEDED';
+      req.retryableHint = false;
+      const before = await state(x);
+      await assert.rejects(report({ ...req, status: CE }), error =>
+        error.code === status.INVALID_ARGUMENT && error.details.includes('BUILD_RESOURCE_FAILURE_STATUS_MISMATCH'));
+      assert.deepEqual(await state(x), before);
+      const first = await report(req);
+      accepted(first, 'FAILED', 'FAILED');
+      assert.equal(first.safeErrorCode, req.failureCode);
+      const after = await state(x);
+      committed(after, x, req, false);
+      assert.equal(after.job.failureCode, req.failureCode);
+      assert.equal(after.job.failureKind, 'SYSTEM_ERROR');
+      assert.equal(after.attempt.outcome, 'SYSTEM_ERROR');
+      assert.equal(await client.buildAttempt.count({ where: { buildJobId: x.buildJobId } }), 1);
+      assert.equal((await report(req)).disposition, 'DUPLICATE');
+      assert.deepEqual(await state(x), after);
+
+      // Exercise the existing authenticated post-launch settlement boundary
+      // with fixture evidence. An outcome report cannot release the slot.
+      const evidence = { agentInstanceId, hostBootId, fencingEpoch: '1',
+        evidenceDigestHex: sha('fixture-cleanup-' + x.attemptId), evidenceReference: 'fixture:quota-cleanup',
+        releaseReason: 'BUILD_FAILED' };
+      assert.equal((await settleHostLaunchGrant(principal, x.grantId, evidence, grantSettings)).replayed, false);
+      const settled = await state(x);
+      assert.equal(settled.attempt.settlementStatus, 'SETTLED');
+      assert.equal(settled.reservations[0].status, 'RELEASED');
+      assert.equal(settled.evidence.length, 1);
+      assert.equal(settled.artifact.lifecycle, 'FAILED');
+      assert.equal((await settleHostLaunchGrant(principal, x.grantId, evidence, grantSettings)).replayed, true);
+      assert.equal((await report(req)).disposition, 'DUPLICATE');
+      assert.deepEqual(await state(x), settled);
+    });
 
     await t.test('BR-08 invalid lease token changes nothing',async()=>{
       const x=await fixture('br08-token');

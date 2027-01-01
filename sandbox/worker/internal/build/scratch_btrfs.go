@@ -261,6 +261,47 @@ func (p *BtrfsScratchWorkspaceProvider) Release(ctx context.Context, workspace S
 	return nil
 }
 
+// ConfirmReleased is used only with a previously verified, durable workspace
+// record after an interrupted release. It never deletes or adopts resources.
+func (p *BtrfsScratchWorkspaceProvider) ConfirmReleased(ctx context.Context, workspace ScratchWorkspace) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.validateConfig(); err != nil {
+		return err
+	}
+	key := scratchIdentityKey(workspace.OwnerIdentity)
+	id, parseErr := strconv.ParseUint(strings.TrimPrefix(workspace.QgroupIdentity, "0/"), 10, 64)
+	if workspace.OwnerIdentity == "" || !workspace.QuotaEnforced || workspace.EffectiveLimitBytes == 0 ||
+		parseErr != nil || id == 0 || workspace.QgroupIdentity != "0/"+strconv.FormatUint(id, 10) ||
+		workspace.WorkerPath != filepath.Join(p.Config.WorkerRoot, key) ||
+		workspace.Path != filepath.Join(p.Config.DaemonRoot, key) {
+		return errors.New("cannot verify release outside the recorded attempt workspace")
+	}
+	unlock, err := p.lockIdentity(workspace.OwnerIdentity)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	for _, path := range []string{workspace.WorkerPath, workspace.Path, filepath.Join(p.Config.MetadataRoot, key+".json")} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("scratch path or ownership metadata is not verified absent")
+		}
+	}
+	fsRoot, err := p.filesystemRoot()
+	if err != nil {
+		return err
+	}
+	output, err := p.run(ctx, "qgroup", "show", "--sync", "--raw", "-r", fsRoot)
+	if err != nil {
+		return err
+	}
+	_, _, present, err := parseBtrfsQgroupRow(string(output), workspace.QgroupIdentity)
+	if err != nil || present {
+		return errors.New("scratch qgroup is not verified absent")
+	}
+	return nil
+}
+
 func (p *BtrfsScratchWorkspaceProvider) validateConfig() error {
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
 		return errors.New("Btrfs scratch quotas require a privileged Linux host-side provisioner; do not grant SYS_ADMIN to the Worker container")

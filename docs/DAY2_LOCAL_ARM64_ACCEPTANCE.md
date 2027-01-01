@@ -235,3 +235,11 @@ Consolidation date: 2027-01-01. Current repository HEAD on both MacBook and Ubun
 - **`tsc` `memory.peak` dưới QEMU 8.2.3:** `506.11–535.76 MiB` → giữ `MemoryLimitMiB: 1024` và JS/TS `enabled: false` cho tới khi đo native `linux/amd64`.
 - **Sai khác `binfmt_misc` hiện hành trên `nb`:** đang trỏ `/usr/local/libexec/qemu-x86_64-static-8.2.3` (`enabled`, `flags: POF`) thay vì `/usr/libexec/qemu-binfmt/x86_64-binfmt-P`.
 - **Nợ kỹ thuật `EDQUOT` cho D2-E:** `cpp`/`c`/`python` exit `1` → `CompilerRejected=true`, `tsc` exit `2` (`TS5033`, `-122`) → `CONTAINERD_PROCESS_EXIT_NONZERO`.
+
+## D2-E classification checkpoint
+
+The historical runtime, language, disposable PostgreSQL, and resource evidence above remains accepted at its recorded scope. The Worker now distinguishes kernel `EDQUOT` during verified source staging from host `ENOSPC` and ordinary I/O failures. The Backend guards the corresponding safe failure code and its independent post-launch settlement boundary. Compiler-side quota attribution and pre-launch settlement remain open. [D2-E classification, exact staging command and distributed plan](DAY2_E_RESOURCE_CLASSIFICATION.md)
+
+## D2-E.2 pre-grant settlement
+
+D2-E.1 live Worker staging passed on UTM with the 32 MiB Btrfs hard limit. The SSH-verified log reports qgroup `0/341`, 33,538,048 used bytes and the expected quota code. The new pre-grant settlement path uses an authenticated Host Agent's durable cleanup journal. PostgreSQL acceptance exercises competition with grant issuance and reclaim, plus capacity reuse with a one-slot worker. Distributed and native AMD64 gates remain separate. [Guest evidence](evidence/day2-utm-runtime-20270101.txt) · [Pre-grant acceptance and remaining cases](DAY2_PREGRANT_SETTLEMENT_ACCEPTANCE.md)

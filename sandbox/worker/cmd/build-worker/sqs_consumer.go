@@ -500,6 +500,12 @@ func classifyAttemptResult(ctxErr error, err error) (sqsAction, string) {
 	if ctxErr != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		return sqsActionLeave, "SHUTDOWN_ABORT"
 	}
+	// A local errno is not durable release evidence. Preserve queue
+	// backoff and reconciliation of the existing attempt.
+	var quotaErr *scratchQuotaExceededError
+	if errors.As(err, &quotaErr) {
+		return sqsActionBackoff, buildScratchQuotaExceeded
+	}
 	if st, ok := status.FromError(err); ok {
 		return sqsActionBackoff, "GRPC_" + st.Code().String()
 	}

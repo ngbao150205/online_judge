@@ -278,6 +278,13 @@ func (l *ControlLifecycle) Run(ctx context.Context, handler CancelBuildHandler, 
 
 	var wg sync.WaitGroup
 	wg.Add(2)
+	if settler, ok := l.client.(pregrantWorkspaceSettler); ok && l.journal != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			l.publishPregrantCleanup(runCtx, settler, epoch, onError)
+		}()
+	}
 
 	go func() {
 		defer wg.Done()

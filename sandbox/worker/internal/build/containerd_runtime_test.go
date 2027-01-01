@@ -274,3 +274,36 @@ func TestContainerdTestDigestIsValid(t *testing.T) {
 		t.Fatal("test fixture digest malformed")
 	}
 }
+
+func TestContainerdCompilerDiagnosticsAreNotQuotaEvidence(t *testing.T) {
+	resources := containerdTestResources(256, 32, 1000)
+	input, prep := containerdTestInput(resources, "g++", []string{"main.cpp"}, nil)
+	input.WorkspaceQuotaEnforced = true
+	input.WorkspaceQuotaLimitBytes = 32 << 20
+	input.WorkspaceQuotaUsageBytes = (32 << 20) - 16384
+	input.WorkspaceQgroupID = "0/299"
+	rt, err := NewContainerdSandboxRuntime(ContainerdConfig{SocketPath: "/run/containerd/containerd.sock", Namespace: "kltn-build"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name         string
+		exit         uint32
+		diagnostic   string
+		wantRejected bool
+		wantCode     string
+	}{
+		{"syntax error", 1, "expected expression", true, ""},
+		{"spoofed quota diagnostic", 1, "error -122: Disk quota exceeded", true, ""},
+		{"compiler infrastructure exit", 2, "No space left on device", false, "CONTAINERD_PROCESS_EXIT_NONZERO"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeContainerdClient{result: ContainerdTaskResult{ExitCode: tc.exit, Stderr: tc.diagnostic}}
+			res := rt.RunBuildWithClient(context.Background(), fake, prep, input, containerdTestImage, t.TempDir())
+			if res.CompilerRejected != tc.wantRejected || res.InfrastructureErrorCode != tc.wantCode ||
+				res.StagedArtifact != nil || !res.ContainerEvidence.Removed {
+				t.Fatalf("unexpected compiler result: %+v", res)
+			}
+		})
+	}
+}

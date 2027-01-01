@@ -823,6 +823,9 @@ export async function reportBuildResult(
   const leaseId = text(request.leaseId, 'lease_id', 128);
   const reportedStatus = parseBuildResultStatus(request.status);
   const reportedFailureCode = optionalCode(request.failureCode, 'failure_code', 128);
+  if (reportedFailureCode === 'BUILD_SCRATCH_QUOTA_EXCEEDED' && reportedStatus !== 'SYSTEM_ERROR') {
+    fail(status.INVALID_ARGUMENT, 'BUILD_RESOURCE_FAILURE_STATUS_MISMATCH');
+  }
   optionalPlainText(request.diagnostics, 'diagnostics', 16384);
   const retryableHint = request.retryableHint === true;
   const reportedArtifactId = optionalString(request.artifactId, 'artifact_id', 36);
@@ -926,6 +929,10 @@ export async function reportBuildResult(
       }
       throw error;
     }
+
+    if (reportedStatus === 'SUCCEEDED' && !await tx.hostLaunchGrant.findFirst({
+      where: { buildAttemptId: attemptId, generation, status: 'CONSUMED' }, select: { id: true },
+    })) fail(status.FAILED_PRECONDITION, 'BUILD_SUCCESS_REQUIRES_CONSUMED_GRANT');
 
     assertArtifactBinding(artifact, reportedStatus, {
       artifactId: reportedArtifactId,
