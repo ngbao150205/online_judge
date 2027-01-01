@@ -1,0 +1,111 @@
+Historical execution baseline: a41acaffa0ee3f9306245b1a89f8b3b821120c81
+Current test file SHA-256 at evidence collection:
+b0ad1c6d05dfd2fbe8bcf3b0d1b6876dc90ce48d9b1dfc1a2c3853d5ebe9f6e3  sandbox/worker/internal/build/containerd_integration_linux_test.go
+9530f5746ccc60f6ce670d6f6205848d5d5bb5b1c3c05c9e6ce9f4aac85c501e  sandbox/worker/internal/build/scratch_btrfs_release_linux_test.go
+84dc4e09eb735c6882b394c4b4a8b4e81d2bb34ae11167546d4a344087d1c17e  sandbox/worker/internal/hostagent/spv2_node_integration_linux_test.go
+/tmp/spv2-day2-btrfs-20270101-043518.log
+    scratch_btrfs_release_linux_test.go:154: EDQUOT confirmed extraWrittenBytes=16744448/33554432 qgroupUsageBytes=33538048 hardLimitBytes=33554432 writeErr=write /mnt/btrfs-lab/workspaces/[workspace]/quota-probe.bin: disk quota exceeded syncErr=<nil> closeErr=<nil>
+    scratch_btrfs_release_linux_test.go:175: release verified subvolume absent, qgroup 0/296 absent, metadata absent
+    scratch_btrfs_release_linux_test.go:154: EDQUOT confirmed extraWrittenBytes=33488896/67108864 qgroupUsageBytes=67059712 hardLimitBytes=67108864 writeErr=write /mnt/btrfs-lab/workspaces/[workspace]/quota-probe.bin: disk quota exceeded syncErr=<nil> closeErr=<nil>
+    scratch_btrfs_release_linux_test.go:175: release verified subvolume absent, qgroup 0/297 absent, metadata absent
+--- PASS: TestBtrfsReleaseHeavyWriteQuotaEnforcement (0.85s)
+    --- PASS: TestBtrfsReleaseHeavyWriteQuotaEnforcement/q32 (0.47s)
+    --- PASS: TestBtrfsReleaseHeavyWriteQuotaEnforcement/q64 (0.37s)
+ok  	kltn-worker/internal/build	0.865s
+/tmp/spv2-cpu-natural-20270101-044838.log
+--- PASS: TestContainerdIntegrationB1 (0.54s)
+ok  	kltn-worker/internal/build	0.542s
+/tmp/spv2-cpu-signal-sleep-20270101-044838.log
+    containerd_integration_linux_test.go:137: task duration=7.309438138s cpuMs=99 exit=1 stdout="" stderr="qemu: uncaught target signal 11 (Segmentation fault) - core dumped\nbash: line 1:     7 Segmentation fault      (core dumped) timeout -k 1s 7s sleep 30\n"
+--- FAIL: TestContainerdIntegrationB1 (7.45s)
+/tmp/spv2-cpu-original-20270101-044838.log
+    containerd_integration_linux_test.go:137: task duration=7.21011936s cpuMs=1826 exit=1 stdout="" stderr="qemu: uncaught target signal 11 (Segmentation fault) - core dumped\nbash: line 1:     7 Segmentation fault      (core dumped) timeout -k 1s 7s bash -c 'while :; do :; done'\n"
+--- FAIL: TestContainerdIntegrationB1 (7.30s)
+/tmp/spv2-cpu-acceptance-20270101-044917.log
+    containerd_integration_linux_test.go:192: cpu-control cpu.max="100000 100000" usage_usec=767620 nr_throttled=0 throttled_usec=0
+    containerd_integration_linux_test.go:193: cpu-limited cpu.max="25000 100000" usage_usec=761402 nr_throttled=30 throttled_usec=2203399
+--- PASS: TestContainerdIntegrationB1 (4.93s)
+    --- PASS: TestContainerdIntegrationB1/d1_s1_host_cpu_quota (4.92s)
+ok  	kltn-worker/internal/build	4.930s
+/tmp/spv2-cpu-acceptance-20270101-045013.log
+    containerd_integration_linux_test.go:192: cpu-control cpu.max="100000 100000" usage_usec=770468 nr_throttled=1 throttled_usec=985
+    containerd_integration_linux_test.go:193: cpu-limited cpu.max="25000 100000" usage_usec=777645 nr_throttled=31 throttled_usec=2294964
+--- PASS: TestContainerdIntegrationB1 (4.95s)
+    --- PASS: TestContainerdIntegrationB1/d1_s1_host_cpu_quota (4.95s)
+ok  	kltn-worker/internal/build	4.958s
+/tmp/spv2-b1-full-20270101-045159.log
+    containerd_integration_linux_test.go:192: cpu-control cpu.max="100000 100000" usage_usec=759854 nr_throttled=0 throttled_usec=0
+    containerd_integration_linux_test.go:193: cpu-limited cpu.max="25000 100000" usage_usec=754391 nr_throttled=30 throttled_usec=2187751
+--- PASS: TestContainerdIntegrationB1 (15.37s)
+    --- PASS: TestContainerdIntegrationB1/d1_s1_host_cpu_quota (4.78s)
+    --- PASS: TestContainerdIntegrationB1/d1_s5_seccomp_apparmor (0.31s)
+    --- PASS: TestContainerdIntegrationB1/d1_s6_cross_workspace_isolation (0.31s)
+    --- PASS: TestContainerdIntegrationB1/compile_ok_and_artifact_digest (3.02s)
+    --- PASS: TestContainerdIntegrationB1/compile_syntax_error (0.24s)
+    --- PASS: TestContainerdIntegrationB1/timeout_kills_and_removes (1.04s)
+    --- PASS: TestContainerdIntegrationB1/cancel_kills_and_removes (1.24s)
+    --- PASS: TestContainerdIntegrationB1/isolation_user_caps_rofs_noexec_nonet (0.29s)
+    --- PASS: TestContainerdIntegrationB1/cpu_time_limit_enforced (0.57s)
+    --- PASS: TestContainerdIntegrationB1/output_cap_1mib_both_streams (0.14s)
+    --- PASS: TestContainerdIntegrationB1/pids_limit_enforced (1.53s)
+    --- PASS: TestContainerdIntegrationB1/oom_kill_classified_correctly (0.81s)
+    --- PASS: TestContainerdIntegrationB1/symlink_artifact_rejected (0.12s)
+    --- PASS: TestContainerdIntegrationB1/btrfs_qgroup_64mib_enforced (0.97s)
+ok  	kltn-worker/internal/build	15.378s
+/tmp/spv2-node-ts-e2e-20270101-045309.log
+--- PASS: TestSPV2NodeContainerdEndToEnd (77.81s)
+    --- PASS: TestSPV2NodeContainerdEndToEnd/js_valid_node_bundle (0.70s)
+    --- PASS: TestSPV2NodeContainerdEndToEnd/js_invalid_syntax (0.45s)
+    --- PASS: TestSPV2NodeContainerdEndToEnd/ts_valid_node_bundle (25.72s)
+    --- PASS: TestSPV2NodeContainerdEndToEnd/ts_invalid_syntax (25.87s)
+    --- PASS: TestSPV2NodeContainerdEndToEnd/ts_invalid_type (25.06s)
+    --- PASS: TestSPV2NodeContainerdEndToEnd/wrong_profile_rejected (0.00s)
+    --- PASS: TestSPV2NodeContainerdEndToEnd/wrong_digest_rejected (0.00s)
+    --- PASS: TestSPV2NodeContainerdEndToEnd/source_checksum_mismatch_rejected (0.00s)
+    --- PASS: TestSPV2NodeContainerdEndToEnd/path_traversal_profile_rejected (0.00s)
+    --- PASS: TestSPV2NodeContainerdEndToEnd/ts_symlink_out_rejected (0.00s)
+ok  	kltn-worker/internal/hostagent	77.822s
+
+=== /tmp/spv2-quota-matrix-20270101-051158.log ===
+# sha256: 502c51e014dac335a9f6c74658669d6b20aba37cc64d8cae4b6976699b83999c
+# note: Ubuntu UTM ARM64 + QEMU 8.2.3, run prior to strict assertion update fcf82631
+=== RUN   TestSPV2QuotaBackedBuilds
+=== RUN   TestSPV2QuotaBackedBuilds/cpp
+    spv2_scratch_integration_linux_test.go:143: qgroup=0/300 limit=33554432 usage=32768 cpuMs=630
+=== RUN   TestSPV2QuotaBackedBuilds/python
+    spv2_scratch_integration_linux_test.go:143: qgroup=0/301 limit=33554432 usage=16384 cpuMs=863
+=== RUN   TestSPV2QuotaBackedBuilds/c
+    spv2_scratch_integration_linux_test.go:143: qgroup=0/302 limit=33554432 usage=32768 cpuMs=475
+=== RUN   TestSPV2QuotaBackedBuilds/javascript
+    spv2_scratch_integration_linux_test.go:143: qgroup=0/303 limit=33554432 usage=16384 cpuMs=359
+=== RUN   TestSPV2QuotaBackedBuilds/typescript
+    spv2_scratch_integration_linux_test.go:143: qgroup=0/304 limit=33554432 usage=16384 cpuMs=24322
+--- PASS: TestSPV2QuotaBackedBuilds (27.91s)
+    --- PASS: TestSPV2QuotaBackedBuilds/cpp (0.97s)
+    --- PASS: TestSPV2QuotaBackedBuilds/python (1.13s)
+    --- PASS: TestSPV2QuotaBackedBuilds/c (0.70s)
+    --- PASS: TestSPV2QuotaBackedBuilds/javascript (0.54s)
+    --- PASS: TestSPV2QuotaBackedBuilds/typescript (24.56s)
+PASS
+ok  	kltn-worker/internal/hostagent	27.923s
+
+===== /tmp/spv2-quota-matrix-strict-20270101-061012.log (fcf4e4ff7c219291e83bc66b214e36d4efdb580468bbcefbf77f62efcabffe15) =====
+=== RUN   TestSPV2QuotaBackedBuilds
+=== RUN   TestSPV2QuotaBackedBuilds/cpp
+    spv2_scratch_integration_linux_test.go:143: qgroup=0/305 limit=33554432 usage=32768 cpuMs=585
+=== RUN   TestSPV2QuotaBackedBuilds/python
+    spv2_scratch_integration_linux_test.go:143: qgroup=0/306 limit=33554432 usage=16384 cpuMs=823
+=== RUN   TestSPV2QuotaBackedBuilds/c
+    spv2_scratch_integration_linux_test.go:143: qgroup=0/307 limit=33554432 usage=32768 cpuMs=469
+=== RUN   TestSPV2QuotaBackedBuilds/javascript
+    spv2_scratch_integration_linux_test.go:143: qgroup=0/308 limit=33554432 usage=16384 cpuMs=404
+=== RUN   TestSPV2QuotaBackedBuilds/typescript
+    spv2_scratch_integration_linux_test.go:143: qgroup=0/309 limit=33554432 usage=16384 cpuMs=22295
+--- PASS: TestSPV2QuotaBackedBuilds (25.83s)
+    --- PASS: TestSPV2QuotaBackedBuilds/cpp (0.95s)
+    --- PASS: TestSPV2QuotaBackedBuilds/python (1.04s)
+    --- PASS: TestSPV2QuotaBackedBuilds/c (0.72s)
+    --- PASS: TestSPV2QuotaBackedBuilds/javascript (0.60s)
+    --- PASS: TestSPV2QuotaBackedBuilds/typescript (22.52s)
+PASS
+ok  	kltn-worker/internal/hostagent	25.833s
