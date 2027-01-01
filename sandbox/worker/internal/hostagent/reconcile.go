@@ -102,7 +102,8 @@ func ReconcileStartup(ctx context.Context, j *Journal, cfg ReconcileConfig) (Pen
 				}
 			}
 			if err == nil {
-				_ = j.MarkWorkspaceReleased(ctx, ws.WorkspaceID, "recovery:btrfs:"+ws.ScratchQgroup+":removed")
+				cleanupRef := "recovery:btrfs:" + strings.ReplaceAll(ws.ScratchQgroup, "/", "-") + ":removed"
+				_ = j.MarkWorkspaceReleased(ctx, ws.WorkspaceID, cleanupRef)
 			}
 		}
 	}
