@@ -189,6 +189,45 @@ func makeValidatedBuildInput(t *testing.T, provider *build.BtrfsScratchWorkspace
 	return input
 }
 
+func makeValidatedBuildInputWithOutput(t *testing.T, provider *build.BtrfsScratchWorkspaceProvider, ws build.ScratchWorkspace, profile build.ToolchainProfile, source []byte, wallMs, memMiB, outputBytes uint64) build.Input {
+	t.Helper()
+	attempt := build.AttemptIdentity{
+		ExecutionID: uuid.NewString(), BuildJobID: uuid.NewString(),
+		BuildAttemptID: uuid.NewString(), Generation: 1,
+	}
+	sum := sha256.Sum256(source)
+	immutable, err := json.Marshal(build.ImmutableConfiguration{
+		SchemaVersion: 1, ExecutionID: attempt.ExecutionID, BuildJobID: attempt.BuildJobID, BuildAttemptID: attempt.BuildAttemptID,
+		FencingGeneration: "1", Language: profile.Key.Language, TargetProfile: profile.Key.Profile, PolicyVersion: "resource-matrix-v1",
+		DeadlineAt: time.Now().Add(2 * time.Minute).UTC().Format(time.RFC3339Nano),
+		Limits:     build.Limits{TimeLimitMs: wallMs, MemoryLimitMiB: memMiB, OutputLimitBytes: outputBytes},
+		Artifact: build.ArtifactConfiguration{
+			Platform: "linux/amd64", ABIProfile: profile.ABIProfile,
+			ToolchainHash: profile.ImageDigest, RuntimeHash: profile.RuntimeDigest,
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal immutable config: %v", err)
+	}
+	input, err := build.ValidateBuildInput(build.BackendBuildInput{
+		Source: source, ExpectedSHA256: sum[:], Language: profile.Key.Language, ImmutableConfig: immutable,
+		ClaimedAttempt: attempt, ClaimedProfile: profile.Key.Profile,
+	})
+	if err != nil {
+		t.Fatalf("validate build input: %v", err)
+	}
+	input.WorkspaceID, input.WorkspacePath = uuid.NewString(), ws.Path
+	input.ProcessUID, input.ProcessGID = ws.AccessUID, ws.AccessGID
+	input.WorkspaceQuotaEnforced, input.WorkspaceQuotaLimitBytes = ws.QuotaEnforced, ws.EffectiveLimitBytes
+	input.WorkspaceQgroupID = ws.QgroupIdentity
+	usage, err := provider.ObservedUsage(context.Background(), ws)
+	if err != nil {
+		t.Fatalf("observed usage: %v", err)
+	}
+	input.WorkspaceQuotaUsageBytes = usage
+	return input
+}
+
 func makeProfiles(gcc, gccDigest, python, pythonDigest, node, nodeDigest string, policy build.ResourcePolicy) []build.ToolchainProfile {
 	return append(build.BuiltinToolchainProfiles(gcc, gccDigest, python, pythonDigest, policy),
 		build.NodeToolchainProfiles(node, nodeDigest, policy)...)
@@ -859,6 +898,145 @@ func TestSPV2PerLanguageResourceMatrix(t *testing.T) {
 					t.Fatalf("%s oom kill misclassified: exit=%d rejected=%t infra=%q timeout=%q peakMiB=%.2f ev=%+v",
 						tc.lang, exit, res.CompilerRejected, res.InfrastructureErrorCode, res.BuildTimeoutCode,
 						float64(ev.MemoryPeakBytes)/(1024*1024), ev)
+				}
+			})
+		}
+	})
+
+	// Group E (D2-E.4 completion): per-language output cap (4 KiB) and PIDs limit
+	t.Run("per_language_output_and_pids", func(t *testing.T) {
+		const outputLimit uint64 = 4096
+
+		cOutputSrc := []byte(
+			"#define P0 _Pragma(\"message \\\"" + strings.Repeat("A", 64) + "\\\"\")\n" +
+				"#define P1 P0 P0\n#define P2 P1 P1\n#define P3 P2 P2\n#define P4 P3 P3\n" +
+				"#define P5 P4 P4\n#define P6 P5 P5\n#define P7 P6 P6\n" +
+				"int main(void) { P7 return 0; }\n",
+		)
+		var pyBuf strings.Builder
+		for i := 0; i < 120; i++ {
+			pyBuf.WriteString(fmt.Sprintf("v_%03d = (1 is 1); u_%03d = \"\\z\"\n", i, i))
+		}
+		pyOutputSrc := []byte(pyBuf.String())
+		jsOutputSrc := []byte("const x = \"" + strings.Repeat("A", 16384) + "\n")
+		var tsBuf strings.Builder
+		for i := 0; i < 200; i++ {
+			tsBuf.WriteString(fmt.Sprintf("export const v%03d: number = \"not_a_number_0123456789abcdef\";\n", i))
+		}
+		tsOutputSrc := []byte(tsBuf.String())
+
+		outPolicy := basePolicy
+		outPolicy.OutputLimitBytes = outputLimit
+		outProfiles := makeProfiles(gcc, gccDigest, python, pythonDigest, node, nodeDigest, outPolicy)
+		outRunner, err := NewBuildRunner(context.Background(), BuildRunnerConfig{
+			WorkspaceRoot: root, RequireScratchQuota: true, ToolchainProfiles: outProfiles, HostMaxResources: basePolicy,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, tc := range []struct {
+			lang   string
+			source []byte
+		}{
+			{"c", cOutputSrc},
+			{"python", pyOutputSrc},
+			{"javascript", jsOutputSrc},
+			{"typescript", tsOutputSrc},
+		} {
+			tc := tc
+			t.Run(tc.lang+"_output_limit", func(t *testing.T) {
+				profile := findProfile(t, outProfiles, tc.lang)
+				ws := acquireQuotaWorkspace(t, provider, "outcap-"+tc.lang, quotaBytes)
+				stageWorkspaceSource(t, ws, profile.SourceFilename, tc.source)
+				input := makeValidatedBuildInputWithOutput(t, provider, ws, profile, tc.source, 45000, 1024, outputLimit)
+				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+				defer cancel()
+				res := outRunner.RunBuild(ctx, input)
+				if res.StagedArtifact != nil {
+					defer res.StagedArtifact.Close()
+				}
+				ev := res.ContainerEvidence
+				exit := -1
+				if res.Evidence.ExitCode != nil {
+					exit = *res.Evidence.ExitCode
+				}
+				preview := strings.TrimSpace(string(res.Output.Stderr) + " " + string(res.Output.Stdout))
+				if len(preview) > 160 {
+					preview = preview[:160]
+				}
+				totalOut := len(res.Output.Stdout) + len(res.Output.Stderr)
+				t.Logf("OUTPUT_LIMIT lang=%s srcBytes=%d limit=%d stdout=%d(%t) stderr=%d(%t) total=%d infra=%q rejected=%t exit=%d durMs=%d cpuMs=%d peakMiB=%.2f removed=%t preview=%q",
+					tc.lang, len(tc.source), outputLimit, len(res.Output.Stdout), res.Evidence.StdoutTruncated,
+					len(res.Output.Stderr), res.Evidence.StderrTruncated, totalOut, res.InfrastructureErrorCode,
+					res.CompilerRejected, exit, res.Evidence.DurationNanos/1e6, ev.CPUTimeMs,
+					float64(ev.MemoryPeakBytes)/(1024*1024), ev.Removed, preview)
+				if res.InfrastructureErrorCode != "BUILD_OUTPUT_LIMIT_EXCEEDED" || res.CompilerRejected || res.StagedArtifact != nil ||
+					totalOut != int(outputLimit) || (!res.Evidence.StdoutTruncated && !res.Evidence.StderrTruncated) ||
+					!ev.Removed || !ev.TerminationVerified {
+					t.Fatalf("%s output limit failed: infra=%q rejected=%t total=%d limit=%d stdoutTrunc=%t stderrTrunc=%t exit=%d preview=%q",
+						tc.lang, res.InfrastructureErrorCode, res.CompilerRejected, totalOut, outputLimit,
+						res.Evidence.StdoutTruncated, res.Evidence.StderrTruncated, exit, preview)
+				}
+			})
+		}
+
+		for _, tc := range []struct {
+			lang      string
+			pidsLimit uint64
+			source    []byte
+			mustBlock bool
+		}{
+			{"c", 1, []byte("int main(void) { return 0; }\n"), true},
+			{"python", 1, []byte("x = 1 + 2\n"), false}, // py_compile runs single-process without forking unless runtime/QEMU spawns threads
+			{"javascript", 2, []byte("console.log(1);\n"), true},
+			{"typescript", 2, []byte("export const answer: number = 42;\n"), true},
+		} {
+			tc := tc
+			t.Run(tc.lang+"_pids_limit", func(t *testing.T) {
+				pidsPolicy := basePolicy
+				pidsPolicy.PIDsLimit = tc.pidsLimit
+				pidsProfiles := makeProfiles(gcc, gccDigest, python, pythonDigest, node, nodeDigest, pidsPolicy)
+				pidsRunner, err := NewBuildRunner(context.Background(), BuildRunnerConfig{
+					WorkspaceRoot: root, RequireScratchQuota: true, ToolchainProfiles: pidsProfiles, HostMaxResources: basePolicy,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				profile := findProfile(t, pidsProfiles, tc.lang)
+				ws := acquireQuotaWorkspace(t, provider, "pids-"+tc.lang, quotaBytes)
+				stageWorkspaceSource(t, ws, profile.SourceFilename, tc.source)
+				input := makeValidatedBuildInput(t, provider, ws, profile, tc.source, 45000, 1024)
+				ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+				defer cancel()
+				res := pidsRunner.RunBuild(ctx, input)
+				if res.StagedArtifact != nil {
+					defer res.StagedArtifact.Close()
+				}
+				ev := res.ContainerEvidence
+				exit := -1
+				if res.Evidence.ExitCode != nil {
+					exit = *res.Evidence.ExitCode
+				}
+				combined := strings.TrimSpace(string(res.Output.Stderr) + "\n" + string(res.Output.Stdout))
+				lower := strings.ToLower(combined)
+				hasSignal := strings.Contains(lower, "resource temporarily unavailable") ||
+					strings.Contains(lower, "cannot fork") ||
+					strings.Contains(lower, "qemu_thread_create") ||
+					strings.Contains(lower, "thread") ||
+					strings.Contains(lower, "fork") ||
+					strings.Contains(lower, "eagain") ||
+					strings.Contains(lower, "clone")
+				t.Logf("PIDS_LIMIT lang=%s pidsLimit=%d mustBlock=%t hasSignal=%t exit=%d rejected=%t infra=%q timeout=%q durMs=%d cpuMs=%d peakMiB=%.2f removed=%t output=%q",
+					tc.lang, tc.pidsLimit, tc.mustBlock, hasSignal, exit, res.CompilerRejected,
+					res.InfrastructureErrorCode, res.BuildTimeoutCode, res.Evidence.DurationNanos/1e6,
+					ev.CPUTimeMs, float64(ev.MemoryPeakBytes)/(1024*1024), ev.Removed, combined)
+				if !ev.Removed || !ev.TerminationVerified {
+					t.Fatalf("%s pids limit cleanup failed: ev=%+v", tc.lang, ev)
+				}
+				if tc.mustBlock && (res.StagedArtifact != nil || (exit == 0 && res.InfrastructureErrorCode == "" && !res.CompilerRejected) || !hasSignal) {
+					t.Fatalf("%s pids limit did not block as expected: exit=%d infra=%q rejected=%t hasSignal=%t output=%q",
+						tc.lang, exit, res.InfrastructureErrorCode, res.CompilerRejected, hasSignal, combined)
 				}
 			})
 		}
