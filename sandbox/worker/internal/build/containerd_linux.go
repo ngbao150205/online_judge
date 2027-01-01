@@ -394,12 +394,13 @@ func (c *nativeContainerdClient) RunTask(ctx context.Context, containerID string
 	collectResult := func(code uint32, timedOut, cancelled, cpuExceeded, outputExceeded bool) ContainerdTaskResult {
 		// Read cgroup v2 counters before task.Delete removes the leaf cgroup directory.
 		oomKilled, cpuTimeMs := readCgroupV2Stats(cgroupDir)
+		memoryPeakBytes := readCgroupV2MemoryPeakBytes(cgroupDir)
 		dur := time.Since(start)
 		deleteTask()
 		waitIO()
 		output := capture.snapshot()
 		return ContainerdTaskResult{
-			Started: true, ExitCode: code, OOMKilled: oomKilled, Duration: dur, CPUTimeMs: cpuTimeMs,
+			Started: true, ExitCode: code, OOMKilled: oomKilled, Duration: dur, CPUTimeMs: cpuTimeMs, MemoryPeakBytes: memoryPeakBytes,
 			Stdout: string(output.Stdout), Stderr: string(output.Stderr),
 			StdoutTruncated: output.StdoutTruncated, StderrTruncated: output.StderrTruncated,
 			OutputBytesDropped: output.BytesDropped, OutputLimitExceeded: outputExceeded || capture.overflowed(),
@@ -586,6 +587,21 @@ func readCgroupV2Stats(cgroupDir string) (oomKilled bool, cpuTimeMs uint64) {
 		cpuTimeMs = usage
 	}
 	return oomKilled, cpuTimeMs
+}
+
+func readCgroupV2MemoryPeakBytes(cgroupDir string) uint64 {
+	if cgroupDir == "" {
+		return 0
+	}
+	raw, err := os.ReadFile(filepath.Join(cgroupDir, "memory.peak"))
+	if err != nil {
+		return 0
+	}
+	val, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return val
 }
 
 func readCgroupV2CPUTimeMs(cgroupDir string) (uint64, error) {

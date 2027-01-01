@@ -19,3 +19,26 @@ func TestReadCgroupV2StatsOOMGroupKill(t *testing.T) {
 		t.Fatalf("readCgroupV2Stats = (oom=%v, cpuMs=%d), want (true, 42)", oom, cpuMs)
 	}
 }
+
+func TestReadCgroupV2MemoryPeakBytes(t *testing.T) {
+	if got := readCgroupV2MemoryPeakBytes(""); got != 0 {
+		t.Fatalf("empty dir = %d, want 0", got)
+	}
+	dir := t.TempDir()
+	if got := readCgroupV2MemoryPeakBytes(dir); got != 0 {
+		t.Fatalf("missing memory.peak = %d, want 0", got)
+	}
+	peakPath := filepath.Join(dir, "memory.peak")
+	if err := os.WriteFile(peakPath, []byte("530690048\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readCgroupV2MemoryPeakBytes(dir); got != 530690048 {
+		t.Fatalf("valid memory.peak = %d, want 530690048", got)
+	}
+	if err := os.WriteFile(peakPath, []byte("max\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readCgroupV2MemoryPeakBytes(dir); got != 0 {
+		t.Fatalf("invalid memory.peak = %d, want 0", got)
+	}
+}

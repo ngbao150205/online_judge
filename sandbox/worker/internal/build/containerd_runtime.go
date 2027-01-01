@@ -69,6 +69,7 @@ type ContainerdTaskResult struct {
 	OOMKilled           bool
 	Duration            time.Duration
 	CPUTimeMs           uint64
+	MemoryPeakBytes     uint64
 	Stdout              string
 	Stderr              string
 	StdoutTruncated     bool
@@ -401,6 +402,7 @@ func (r *ContainerdSandboxRuntime) RunBuildWithClient(
 	res.Evidence.DurationNanos = taskRes.Duration.Nanoseconds()
 	res.ContainerEvidence.TerminationVerified = true
 	res.ContainerEvidence.CPUTimeMs = taskRes.CPUTimeMs
+	res.ContainerEvidence.MemoryPeakBytes = taskRes.MemoryPeakBytes
 	res.Output = ProcessOutput{Stdout: []byte(taskRes.Stdout), Stderr: []byte(taskRes.Stderr),
 		StdoutTruncated: taskRes.StdoutTruncated, StderrTruncated: taskRes.StderrTruncated,
 		BytesDropped: taskRes.OutputBytesDropped}

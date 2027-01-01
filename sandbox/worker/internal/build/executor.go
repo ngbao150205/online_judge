@@ -78,6 +78,7 @@ type ContainerEvidence struct {
 	ScratchUsageBytes    uint64
 	ScratchReleased      bool
 	CPUTimeMs            uint64
+	MemoryPeakBytes      uint64
 	CleanupFailureCode   string
 }
 
