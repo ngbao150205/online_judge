@@ -78,6 +78,9 @@ func expectedArtifactRelPath(language string) (string, error) {
 	if contract, ok := build.NodeContractForLanguage(language); ok {
 		return contract.ArtifactPath, nil
 	}
+	if contract, ok := build.JavaOrGoContractForLanguage(language); ok {
+		return contract.ArtifactPath, nil
+	}
 	switch strings.ToLower(strings.TrimSpace(language)) {
 	case "cpp", "c":
 		return "solution", nil
@@ -95,6 +98,15 @@ func expectedArtifactType(cfg immutableBuildConfig) (string, error) {
 			return "node_bundle", nil
 		}
 		return "", errors.New("Node artifact identity mismatch")
+	}
+	if contract, ok := build.JavaOrGoContractForPlatform(cfg.Language, cfg.Artifact.Platform); ok {
+		if cfg.TargetProfile == contract.Profile && cfg.Artifact.ABIProfile == contract.ABIProfile {
+			return contract.ArtifactType, nil
+		}
+		return "", fmt.Errorf("%s artifact identity mismatch", contract.Language)
+	}
+	if _, ok := build.JavaOrGoContractForLanguage(cfg.Language); ok {
+		return "", errors.New("unsupported artifact platform")
 	}
 	arch := strings.TrimPrefix(cfg.Artifact.Platform, "linux/")
 	if cfg.Artifact.Platform != "linux/amd64" && cfg.Artifact.Platform != "linux/arm64" {

@@ -287,6 +287,9 @@ func sourceRelativePathForLanguage(language string) (string, error) {
 	if contract, ok := build.NodeContractForLanguage(language); ok {
 		return contract.SourcePath, nil
 	}
+	if contract, ok := build.JavaOrGoContractForLanguage(language); ok {
+		return contract.SourcePath, nil
+	}
 	switch strings.ToLower(strings.TrimSpace(language)) {
 	case "c":
 		return "main.c", nil
@@ -462,6 +465,12 @@ func executeAttempt(
 	}
 	if _, isNode := build.NodeContractForLanguage(validatedInput.Language); isNode && (hostAgent == nil || workspaceQuotaBytes <= 0 || workspaceQuotaBytes > build.NodeBuildMaxWorkspaceBytes) {
 		return attemptOutcome{}, errors.New("Node build requires Host Agent and bounded workspace quota")
+	}
+	if !build.ValidateJavaGoWorkerIdentity(validatedInput.Language, validatedInput.Profile, validatedInput.Artifact.Platform) {
+		return attemptOutcome{}, errors.New("Java/Go immutable build identity mismatch")
+	}
+	if contract, isExt := build.JavaOrGoContractForPlatform(validatedInput.Language, validatedInput.Artifact.Platform); isExt && (hostAgent == nil || workspaceQuotaBytes <= 0 || workspaceQuotaBytes > contract.MaxBuildWorkspaceBytes) {
+		return attemptOutcome{}, fmt.Errorf("%s build requires Host Agent and bounded workspace quota", contract.Language)
 	}
 	if hostAgent != nil {
 		identity := backendInput.ClaimedAttempt

@@ -80,8 +80,9 @@ type ToolchainProfile struct {
 // process configuration. It deliberately has no implicit or mutable-tag
 // fallback profile.
 type ToolchainRegistry struct {
-	profiles map[ToolchainKey]ToolchainProfile
-	hostMax  ResourcePolicy
+	profiles       map[ToolchainKey]ToolchainProfile
+	hostMax        ResourcePolicy
+	targetPlatform string
 }
 
 // PinnedImageDigest validates an OCI image reference pinned by sha256 digest
@@ -103,11 +104,34 @@ func PinnedImageDigest(imageReference string) (string, error) {
 	return digest, nil
 }
 
+func expectedArchitectureForPlatform(platform string) (string, bool) {
+	switch platform {
+	case "linux/amd64":
+		return "amd64", true
+	case "linux/arm64":
+		return "arm64", true
+	default:
+		return "", false
+	}
+}
+
 func NewToolchainRegistry(profiles []ToolchainProfile, hostMax ResourcePolicy) (*ToolchainRegistry, error) {
+	return NewToolchainRegistryForPlatform(profiles, hostMax, "linux/amd64")
+}
+
+// NewToolchainRegistryForPlatform binds registry resolution to a single supported
+// target platform (defaulting to linux/amd64 when empty) and requires matching arch.
+func NewToolchainRegistryForPlatform(profiles []ToolchainProfile, hostMax ResourcePolicy, targetPlatform string) (*ToolchainRegistry, error) {
+	if strings.TrimSpace(targetPlatform) == "" {
+		targetPlatform = "linux/amd64"
+	}
+	if _, ok := expectedArchitectureForPlatform(targetPlatform); !ok {
+		return nil, invalidConfiguration("BUILD_TOOLCHAIN_PLATFORM_INVALID", nil)
+	}
 	if !validResourcePolicy(hostMax) {
 		return nil, invalidConfiguration("BUILD_HOST_RESOURCE_POLICY_INVALID", nil)
 	}
-	registry := &ToolchainRegistry{profiles: make(map[ToolchainKey]ToolchainProfile, len(profiles)), hostMax: hostMax}
+	registry := &ToolchainRegistry{profiles: make(map[ToolchainKey]ToolchainProfile, len(profiles)), hostMax: hostMax, targetPlatform: targetPlatform}
 	for _, profile := range profiles {
 		if profile.Key.Language == "" || profile.Key.Profile == "" || profile.Key.Platform == "" || profile.Key.ToolchainVersion == "" {
 			return nil, invalidConfiguration("BUILD_TOOLCHAIN_KEY_INVALID", nil)
@@ -154,10 +178,15 @@ func (r *ToolchainRegistry) Resolve(key ToolchainKey, input Input) (ToolchainPro
 	if input.Artifact.ToolchainHash != profile.ImageDigest || input.Artifact.RuntimeHash != profile.RuntimeDigest {
 		return ToolchainProfile{}, invalidConfiguration("BUILD_TOOLCHAIN_DIGEST_MISMATCH", nil)
 	}
-	if profile.ABIProfile == "" || profile.ABIProfile != input.Artifact.ABIProfile || profile.Architecture != "amd64" {
+	targetPlatform := r.targetPlatform
+	if targetPlatform == "" {
+		targetPlatform = "linux/amd64"
+	}
+	wantArch, ok := expectedArchitectureForPlatform(targetPlatform)
+	if !ok || profile.ABIProfile == "" || profile.ABIProfile != input.Artifact.ABIProfile || profile.Architecture != wantArch {
 		return ToolchainProfile{}, invalidConfiguration("BUILD_TOOLCHAIN_ABI_MISMATCH", nil)
 	}
-	if profile.ToolchainIdentity == "" || profile.Key.Platform != "linux/amd64" {
+	if profile.ToolchainIdentity == "" || profile.Key.Platform != targetPlatform {
 		return ToolchainProfile{}, invalidConfiguration("BUILD_TOOLCHAIN_IDENTITY_INVALID", nil)
 	}
 	if profile.ProfileRevision == "" {
@@ -346,5 +375,5 @@ func contains(values []string, target string) bool {
 var (
 	safeExecutable     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 	safeImageReference = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9./:_-]*@sha256:[a-f0-9]{64}$`)
-	allowedEnvironment = map[string]bool{"PATH": true, "LANG": true, "LC_ALL": true, "HOME": true, "TMPDIR": true, "UV_THREADPOOL_SIZE": true}
+	allowedEnvironment = map[string]bool{"PATH": true, "LANG": true, "LC_ALL": true, "HOME": true, "TMPDIR": true, "UV_THREADPOOL_SIZE": true, "GOPROXY": true, "CGO_ENABLED": true, "GOCACHE": true, "GOPATH": true, "GOMAXPROCS": true, "GOTOOLCHAIN": true, "GO111MODULE": true}
 )

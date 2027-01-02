@@ -31,6 +31,8 @@ func main() {
 		cppImageReference    = flag.String("cpp-image-reference", "", "Pinned GCC 14 OCI image reference ending in @sha256:<digest>")
 		pythonImageReference = flag.String("python-image-reference", "", "Pinned Python 3.12 OCI image reference ending in @sha256:<digest>")
 		nodeImageReference   = flag.String("node-image-reference", "", "Optional pinned Node 24 / TypeScript 5.9.3 AMD64 toolchain image")
+		javaImageReference   = flag.String("java-image-reference", "", "Optional pinned OpenJDK 21 toolchain image")
+		goImageReference     = flag.String("go-image-reference", "", "Optional pinned Go static toolchain image")
 		workspaceRoot        = flag.String("workspace-root", "/var/lib/judge/workspaces", "Trusted workspace root directory (used when Btrfs flags are unset)")
 		workerScratchPrefix  = flag.String("worker-scratch-prefix", "", "Worker-visible workspace prefix returned in AcquireWorkspace")
 		workspaceGID         = flag.Int("workspace-gid", 0, "Numeric GID (e.g. judge-build) for chmod 02770 staging access; 0 keeps 0700 (incompatible with Btrfs flags)")
@@ -147,6 +149,16 @@ func main() {
 		log.Fatalf("invalid --node-image-reference: %v", err)
 	}
 	profiles = append(profiles, nodeProfiles...)
+	javaProfiles, err := configuredJavaProfiles(*javaImageReference, resourcePolicy)
+	if err != nil {
+		log.Fatalf("invalid --java-image-reference: %v", err)
+	}
+	profiles = append(profiles, javaProfiles...)
+	goProfiles, err := configuredGoProfiles(*goImageReference, resourcePolicy)
+	if err != nil {
+		log.Fatalf("invalid --go-image-reference: %v", err)
+	}
+	profiles = append(profiles, goProfiles...)
 	runner, err := hostagent.NewBuildRunner(ctx, hostagent.BuildRunnerConfig{
 		SocketPath: *containerdSock, Namespace: *namespace, Snapshotter: *snapshotter,
 		RuntimeClass: *runtimeClass, WorkspaceRoot: cleanWorkspaceRoot,
@@ -347,8 +359,35 @@ func configuredNodeProfiles(image string, resources build.ResourcePolicy) ([]bui
 	return build.NodeToolchainProfiles(image, digest, resources), nil
 }
 
+func configuredJavaProfiles(image string, resources build.ResourcePolicy) ([]build.ToolchainProfile, error) {
+	image = strings.TrimSpace(image)
+	if image == "" {
+		return nil, nil
+	}
+	digest, err := build.PinnedImageDigest(image)
+	if err != nil {
+		return nil, err
+	}
+	return build.JavaToolchainProfiles(image, digest, resources), nil
+}
+
+func configuredGoProfiles(image string, resources build.ResourcePolicy) ([]build.ToolchainProfile, error) {
+	image = strings.TrimSpace(image)
+	if image == "" {
+		return nil, nil
+	}
+	digest, err := build.PinnedImageDigest(image)
+	if err != nil {
+		return nil, err
+	}
+	return build.GoToolchainProfiles(image, digest, resources), nil
+}
+
 func sourceRelativePathForLanguage(language string) (string, error) {
 	if contract, ok := build.NodeContractForLanguage(language); ok {
+		return contract.SourcePath, nil
+	}
+	if contract, ok := build.JavaOrGoContractForLanguage(language); ok {
 		return contract.SourcePath, nil
 	}
 	switch strings.ToLower(strings.TrimSpace(language)) {

@@ -1,0 +1,70 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 2 ]; then
+  echo "usage: judge-build-java Main.java solution.jar" >&2
+  exit 2
+fi
+
+SRC="$1"
+OUT="$2"
+
+if [ "$SRC" != "Main.java" ] || [ "$OUT" != "solution.jar" ]; then
+  echo "invalid java build arguments" >&2
+  exit 2
+fi
+
+if [ -L "$SRC" ] || [ ! -f "$SRC" ]; then
+  echo "source Main.java missing or invalid" >&2
+  exit 1
+fi
+
+if [ -L "$OUT" ] || [ -e "$OUT" ]; then
+  echo "output path solution.jar must not already exist" >&2
+  exit 1
+fi
+
+CLASSES_DIR="/workspace/.java-classes"
+TMP_OUT="/workspace/.solution.jar.tmp"
+rm -rf "$CLASSES_DIR" "$TMP_OUT"
+cleanup() {
+  rm -rf "$CLASSES_DIR" "$TMP_OUT"
+}
+trap cleanup EXIT
+
+mkdir -p "$CLASSES_DIR"
+
+/opt/java/openjdk/bin/javac \
+  -J-XX:-UsePerfData \
+  -J-XX:+UseSerialGC \
+  -J-XX:ActiveProcessorCount=1 \
+  -J-Xms32m \
+  -J-XX:MaxRAMPercentage=60.0 \
+  -encoding UTF-8 \
+  -proc:none \
+  -sourcepath "" \
+  -d "$CLASSES_DIR" \
+  "$SRC"
+
+if [ -L "$CLASSES_DIR/Main.class" ] || [ ! -f "$CLASSES_DIR/Main.class" ]; then
+  echo "compilation failed: Main.class not found" >&2
+  exit 1
+fi
+
+/opt/java/openjdk/bin/jar \
+  -J-XX:-UsePerfData \
+  -J-XX:+UseSerialGC \
+  -J-XX:ActiveProcessorCount=1 \
+  -J-Xms32m \
+  -J-XX:MaxRAMPercentage=50.0 \
+  --create \
+  --file "$TMP_OUT" \
+  --main-class Main \
+  -C "$CLASSES_DIR" .
+
+if [ -L "$TMP_OUT" ] || [ ! -f "$TMP_OUT" ]; then
+  echo "jar packaging failed" >&2
+  exit 1
+fi
+
+mv -f "$TMP_OUT" "$OUT"

@@ -14,6 +14,7 @@ import (
 type BuildRunnerConfig struct {
 	SocketPath          string
 	Namespace           string
+	TargetPlatform      string
 	Snapshotter         string
 	RuntimeClass        string
 	WorkspaceRoot       string
@@ -48,7 +49,7 @@ func NewBuildRunner(ctx context.Context, cfg BuildRunnerConfig) (*BuildRunner, e
 	client := cfg.Client
 	if client == nil {
 		var err error
-		client, err = build.NewNativeContainerdClient(ctx, socketPath, namespace)
+		client, err = build.NewNativeContainerdClientForPlatform(ctx, socketPath, namespace, cfg.TargetPlatform)
 		if err != nil {
 			return nil, fmt.Errorf("init containerd client: %w", err)
 		}
@@ -73,7 +74,7 @@ func NewBuildRunner(ctx context.Context, cfg BuildRunnerConfig) (*BuildRunner, e
 	}
 	var toolchains *build.ToolchainRegistry
 	if len(cfg.ToolchainProfiles) > 0 {
-		toolchains, err = build.NewToolchainRegistry(cfg.ToolchainProfiles, cfg.HostMaxResources)
+		toolchains, err = build.NewToolchainRegistryForPlatform(cfg.ToolchainProfiles, cfg.HostMaxResources, cfg.TargetPlatform)
 		if err != nil {
 			return nil, fmt.Errorf("init trusted toolchain registry: %w", err)
 		}

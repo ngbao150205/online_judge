@@ -138,8 +138,9 @@ func BuildOCISpec(prep RuntimePrepareSpec, input Input, imageRef, workspaceDir s
 	if _, err := parseDigest(input.Plan.RuntimeDigest); err != nil {
 		return OCISpec{}, errors.New("OCI runtime digest is invalid")
 	}
-	if input.Plan.Key.Platform != "linux/amd64" || input.Plan.Architecture != "amd64" || input.Plan.Key.Profile != input.Profile {
-		return OCISpec{}, errors.New("OCI BuildPlan is not bound to the linux/amd64 target profile")
+	wantArch, ok := expectedArchitectureForPlatform(input.Plan.Key.Platform)
+	if !ok || input.Plan.Architecture != wantArch || input.Plan.Key.Profile != input.Profile {
+		return OCISpec{}, errors.New("OCI BuildPlan platform and architecture do not match a supported target profile")
 	}
 	if input.Artifact.Platform != "" && input.Artifact.Platform != input.Plan.Key.Platform {
 		return OCISpec{}, errors.New("OCI BuildPlan platform differs from immutable input")
@@ -228,7 +229,7 @@ func BuildOCISpec(prep RuntimePrepareSpec, input Input, imageRef, workspaceDir s
 	user := &OCIUser{UID: input.ProcessUID, GID: input.ProcessGID}
 
 	return OCISpec{
-		ContainerID: containerID, ImageRef: imageRef, Platform: "linux/amd64", User: user, OOMScoreAdj: DefaultBuildOOMScoreAdj, Args: args, Env: env,
+		ContainerID: containerID, ImageRef: imageRef, Platform: input.Plan.Key.Platform, User: user, OOMScoreAdj: DefaultBuildOOMScoreAdj, Args: args, Env: env,
 		WorkingDir: input.Plan.WorkingDirectory, ReadOnlyRootFS: true, DisableNetwork: true,
 		NoNewPrivileges: true,
 		Namespaces:      []string{"pid", "ipc", "uts", "mount", "network", "cgroup"},

@@ -29,13 +29,27 @@ import (
 )
 
 type nativeContainerdClient struct {
-	client        *containerd.Client
-	namespace     string
-	quotaObserver ScratchQuotaObserver
+	client         *containerd.Client
+	namespace      string
+	targetPlatform string
+	quotaObserver  ScratchQuotaObserver
 }
 
-// NewNativeContainerdClient connects to a local containerd daemon socket on Linux.
-func NewNativeContainerdClient(_ context.Context, socketPath, namespace string) (ContainerdClient, error) {
+// NewNativeContainerdClient connects to a local containerd daemon socket on Linux
+// bound to the default linux/amd64 target platform.
+func NewNativeContainerdClient(ctx context.Context, socketPath, namespace string) (ContainerdClient, error) {
+	return NewNativeContainerdClientForPlatform(ctx, socketPath, namespace, "linux/amd64")
+}
+
+// NewNativeContainerdClientForPlatform connects to containerd bound strictly to targetPlatform.
+func NewNativeContainerdClientForPlatform(_ context.Context, socketPath, namespace, targetPlatform string) (ContainerdClient, error) {
+	targetPlatform = strings.TrimSpace(targetPlatform)
+	if targetPlatform == "" {
+		targetPlatform = "linux/amd64"
+	}
+	if _, ok := expectedArchitectureForPlatform(targetPlatform); !ok {
+		return nil, fmt.Errorf("unsupported build target platform %q", targetPlatform)
+	}
 	socketPath = strings.TrimSpace(socketPath)
 	if socketPath == "" {
 		socketPath = "/run/containerd/containerd.sock"
@@ -55,10 +69,18 @@ func NewNativeContainerdClient(_ context.Context, socketPath, namespace string) 
 		log.Printf("scratch quota eBPF observer enabled")
 	}
 	return &nativeContainerdClient{
-		client:        client,
-		namespace:     namespace,
-		quotaObserver: obs,
+		client:         client,
+		namespace:      namespace,
+		targetPlatform: targetPlatform,
+		quotaObserver:  obs,
 	}, nil
+}
+
+func (c *nativeContainerdClient) effectiveTargetPlatform() string {
+	if c != nil && strings.TrimSpace(c.targetPlatform) != "" {
+		return c.targetPlatform
+	}
+	return "linux/amd64"
 }
 
 func (c *nativeContainerdClient) nsCtx(ctx context.Context) context.Context {
@@ -115,7 +137,7 @@ func (c *nativeContainerdClient) resolveImage(ctx context.Context, imageRef stri
 	return nil, false, fmt.Errorf("image %s not found locally", imageRef)
 }
 
-func validateContainerdImagePlatform(ctx context.Context, img containerd.Image) error {
+func validateContainerdImagePlatform(ctx context.Context, img containerd.Image, targetPlatform string) error {
 	if img == nil {
 		return fmt.Errorf("containerd image is unavailable")
 	}
@@ -135,8 +157,12 @@ func validateContainerdImagePlatform(ctx context.Context, img containerd.Image) 
 	if err := json.Unmarshal(configBytes, &imageConfig); err != nil {
 		return fmt.Errorf("decode image config: %w", err)
 	}
-	if imageConfig.OS != "linux" || imageConfig.Architecture != "amd64" {
-		return fmt.Errorf("build image platform mismatch: got %s/%s want linux/amd64", imageConfig.OS, imageConfig.Architecture)
+	wantArch, ok := expectedArchitectureForPlatform(targetPlatform)
+	if !ok {
+		return fmt.Errorf("unsupported build target platform %q", targetPlatform)
+	}
+	if imageConfig.OS != "linux" || imageConfig.Architecture != wantArch {
+		return fmt.Errorf("build image platform mismatch: got %s/%s want %s", imageConfig.OS, imageConfig.Architecture, targetPlatform)
 	}
 	return nil
 }
@@ -147,26 +173,28 @@ func (c *nativeContainerdClient) EnsureImage(ctx context.Context, imageRef strin
 	if err != nil {
 		return err
 	}
+	platform := c.effectiveTargetPlatform()
 	if img, found, err := c.resolveImage(ctx, imageRef); found {
 		if err != nil {
 			return err
 		}
-		return validateContainerdImagePlatform(ctx, img)
+		return validateContainerdImagePlatform(ctx, img, platform)
 	}
-	img, err := c.client.Pull(ctx, imageRef, containerd.WithPlatform("linux/amd64"), containerd.WithPullUnpack)
+	img, err := c.client.Pull(ctx, imageRef, containerd.WithPlatform(platform), containerd.WithPullUnpack)
 	if err != nil {
 		return fmt.Errorf("pull image %s: %w", imageRef, err)
 	}
 	if wantDigest != "" && !strings.EqualFold(img.Target().Digest.String(), wantDigest) {
 		return fmt.Errorf("pulled image %s digest mismatch: got %s want %s", imageRef, img.Target().Digest.String(), wantDigest)
 	}
-	return validateContainerdImagePlatform(ctx, img)
+	return validateContainerdImagePlatform(ctx, img, platform)
 }
 
 func (c *nativeContainerdClient) CreateContainer(ctx context.Context, spec OCISpec, snapshotter, runtimeClass string) error {
 	ctx = c.nsCtx(ctx)
-	if spec.Platform != "linux/amd64" {
-		return fmt.Errorf("unsupported build OCI platform %q", spec.Platform)
+	platform := c.effectiveTargetPlatform()
+	if spec.Platform != platform {
+		return fmt.Errorf("unsupported build OCI platform %q (want %s)", spec.Platform, platform)
 	}
 	if spec.OOMScoreAdj < 0 || spec.OOMScoreAdj > 1000 {
 		return fmt.Errorf("invalid build OCI OOMScoreAdj %d (must be 0..1000)", spec.OOMScoreAdj)
@@ -175,7 +203,7 @@ func (c *nativeContainerdClient) CreateContainer(ctx context.Context, spec OCISp
 	if err != nil {
 		return fmt.Errorf("resolve image %s: %w", spec.ImageRef, err)
 	}
-	if err := validateContainerdImagePlatform(ctx, img); err != nil {
+	if err := validateContainerdImagePlatform(ctx, img, platform); err != nil {
 		return fmt.Errorf("validate image platform for %s: %w", spec.ImageRef, err)
 	}
 

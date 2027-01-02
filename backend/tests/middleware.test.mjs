@@ -94,7 +94,7 @@ test('middleware rejects unsafe requests before controllers and returns consiste
     assert.equal((await request('GET', '/api/auth/me', { token: student })).status, 200);
 
     const run = { language: 'python', sourceCode: 'print(1)', customInput: '' };
-    for (const body of [null, [], {}, { ...run, language: 'java' }, { ...run, sourceCode: '  ' },
+    for (const body of [null, [], {}, { ...run, language: 'rust' }, { ...run, sourceCode: '  ' },
       { ...run, sourceCode: 'đ'.repeat(40000) }, { ...run, customInput: 1 }, { ...run, problemId: 'bad-id' }]) {
       await rejected('POST', '/api/submissions/run', { token: student, body }, 400, body === null ? 'INVALID_JSON' : 'VALIDATION_ERROR');
     }

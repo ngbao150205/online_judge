@@ -16,6 +16,10 @@ const cases = [
   ['python', 'linux/arm64', 'python-3.12-linux-arm64', 'python_bundle'],
   ['javascript', 'linux/amd64', 'node-24-linux-amd64', 'node_bundle'],
   ['typescript', 'linux/amd64', 'node-24-linux-amd64', 'node_bundle'],
+  ['java', 'linux/amd64', 'openjdk-21-linux-amd64', 'jvm_jar'],
+  ['java', 'linux/arm64', 'openjdk-21-linux-arm64', 'jvm_jar'],
+  ['go', 'linux/amd64', 'go-linux-amd64', 'elf_binary'],
+  ['go', 'linux/arm64', 'go-linux-arm64', 'elf_binary'],
 ];
 
 function fixture(row) {
@@ -79,7 +83,7 @@ test('SPV2 legacy v1 is accepted only for existing non-Node profiles', async () 
     manifest.schemaVersion = 1;
     delete manifest.artifact_type;
     const { result, calls } = await verify(expected, manifest);
-    assert.equal(result.ok, row[3] !== 'node_bundle');
+    assert.equal(result.ok, row[3] !== 'node_bundle' && row[3] !== 'jvm_jar' && row[0] !== 'go');
     if (!result.ok) {
       assert.equal(result.code, 'ARTIFACT_METADATA_MISMATCH');
       assert.deepEqual(calls, ['manifest']);

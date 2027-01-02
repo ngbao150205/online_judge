@@ -209,7 +209,7 @@ function parseArtifactManifest(raw: Buffer): ArtifactManifest | null {
   const schemaVersion = obj.schemaVersion;
   if (schemaVersion !== 1 && schemaVersion !== 2) return null;
   const rawType = obj.artifact_type;
-  const artifactType = rawType === 'elf_binary' || rawType === 'python_bundle' || rawType === 'node_bundle' ? rawType : undefined;
+  const artifactType = rawType === 'elf_binary' || rawType === 'python_bundle' || rawType === 'node_bundle' || rawType === 'jvm_jar' ? rawType : undefined;
   if (schemaVersion === 1 && Object.hasOwn(obj, 'artifact_type')) return null;
   if (schemaVersion === 2 && !artifactType) return null;
 
@@ -401,7 +401,7 @@ export class ArtifactStorageService {
     // Resolve the expected type from Backend-owned identity, never from the upload.
     // v1 is a compatibility path only for already-supported non-Node languages.
     const profile = findRegisteredBuildProfile(expected.language, expected.platform);
-    if (!profile || (manifest.schemaVersion === 1 && (profile.artifactType === 'node_bundle' || !profile.enabled)) ||
+    if (!profile || (manifest.schemaVersion === 1 && (profile.artifactType === 'node_bundle' || profile.artifactType === 'jvm_jar' || profile.language === 'go' || !profile.enabled)) ||
         (manifest.schemaVersion === 2 && (manifest.artifact_type !== profile.artifactType || expected.abiProfile !== profile.abiProfile))) {
       return { ok: false, code: 'ARTIFACT_METADATA_MISMATCH', detail: 'Artifact manifest type or version does not match trusted language profile' };
     }

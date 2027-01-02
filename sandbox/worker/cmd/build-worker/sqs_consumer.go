@@ -341,7 +341,8 @@ func parseAndValidateBuildCommand(body string, attrs map[string]types.MessageAtt
 	}
 	env.SourceDigest = strings.ToLower(env.SourceDigest)
 	_, nodeLanguage := build.NodeContractForLanguage(env.Language)
-	if env.Language != "cpp" && env.Language != "python" && env.Language != "c" && !nodeLanguage {
+	_, javaGoLanguage := build.JavaOrGoContractForLanguage(env.Language)
+	if env.Language != "cpp" && env.Language != "python" && env.Language != "c" && !nodeLanguage && !javaGoLanguage {
 		return buildCommandEnvelope{}, errors.New("UNSUPPORTED_LANGUAGE")
 	}
 	if env.TargetPlatform != "linux/amd64" && env.TargetPlatform != "linux/arm64" {
@@ -351,6 +352,9 @@ func parseAndValidateBuildCommand(body string, attrs map[string]types.MessageAtt
 		return buildCommandEnvelope{}, errors.New("UNSUPPORTED_TOOLCHAIN_PROFILE")
 	}
 	if !build.ValidateNodeWorkerIdentity(env.Language, env.ToolchainProfile, env.TargetPlatform) {
+		return buildCommandEnvelope{}, errors.New("UNSUPPORTED_TOOLCHAIN_PROFILE")
+	}
+	if !build.ValidateJavaGoWorkerIdentity(env.Language, env.ToolchainProfile, env.TargetPlatform) {
 		return buildCommandEnvelope{}, errors.New("UNSUPPORTED_TOOLCHAIN_PROFILE")
 	}
 	if strings.TrimSpace(env.ToolchainProfile) == "" {

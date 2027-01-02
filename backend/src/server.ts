@@ -1,4 +1,5 @@
 import { startBuildDispatcherLoop } from './services/build/build-dispatcher.loop.js';
+import { startCheckerOrchestratorLoop } from './services/checker/checker-orchestrator.loop.js';
 import { runMaintenanceWorker } from './workers/maintenance.worker.js';
 import { createApp } from './app.js';
 import { env } from './config/env.js';
@@ -35,6 +36,28 @@ const buildDispatcherLoop = (env.BUILD_DISPATCHER_ENABLED || env.BUILD_OUTBOX_PU
 if (buildDispatcherLoop) {
   console.info(`[API] Build loop enabled (dispatcher=${env.BUILD_DISPATCHER_ENABLED}, outboxPublisher=${env.BUILD_OUTBOX_PUBLISHER_ENABLED}).`);
 }
+const checkerOrchestratorLoop = (env.CHECKER_ORCHESTRATOR_ENABLED || env.CHECKER_OUTBOX_PUBLISHER_ENABLED)
+  ? startCheckerOrchestratorLoop({
+      enableOrchestrator: env.CHECKER_ORCHESTRATOR_ENABLED,
+      shardCount: env.CHECKER_SHARD_COUNT,
+      dispatchTtlSeconds: env.CHECKER_DISPATCH_TTL_SECONDS,
+      ...(env.CHECKER_OUTBOX_PUBLISHER_ENABLED
+        ? {
+            outboxPublisher: {
+              enabled: true,
+              queueUrl: env.CHECKER_COMMAND_QUEUE_URL!,
+              batchSize: env.CHECKER_OUTBOX_BATCH_SIZE,
+              leaseSeconds: env.CHECKER_OUTBOX_LEASE_SECONDS,
+              sendTimeoutMs: env.CHECKER_OUTBOX_SEND_TIMEOUT_MS,
+              maxBackoffSeconds: env.CHECKER_OUTBOX_MAX_BACKOFF_SECONDS,
+            },
+          }
+        : {}),
+    })
+  : null;
+if (checkerOrchestratorLoop) {
+  console.info(`[API] Checker orchestrator loop enabled (orchestrator=${env.CHECKER_ORCHESTRATOR_ENABLED}, outboxPublisher=${env.CHECKER_OUTBOX_PUBLISHER_ENABLED}).`);
+}
 const server = createApp({ workerGrpcReady: () => workerGrpc.ready }).listen(env.PORT, () => console.info(`[API] Listening on http://localhost:${env.PORT}`));
 let stopping = false;
 const worker = env.RESULT_WORKER_ENABLED ? Promise.all([runResultWorker(abort.signal), runMaintenanceWorker(abort.signal)]) : Promise.resolve();
@@ -51,12 +74,13 @@ async function shutdown(): Promise<void> {
     const httpStopped = new Promise<void>((resolve, reject) => server.close(error => error && !('code' in error && error.code === 'ERR_SERVER_NOT_RUNNING') ? reject(error) : resolve()));
     const hostAgentStopped = hostAgentPrivate?.close() ?? Promise.resolve();
     const dispatcherStopped = buildDispatcherLoop?.close() ?? Promise.resolve();
-    await Promise.all([httpStopped, worker, workerGrpcStopped, hostAgentStopped, dispatcherStopped]);
+    const checkerStopped = checkerOrchestratorLoop?.close() ?? Promise.resolve();
+    await Promise.all([httpStopped, worker, workerGrpcStopped, hostAgentStopped, dispatcherStopped, checkerStopped]);
     await closeInfrastructure();
     clearTimeout(deadline);
   } catch {
     console.error('[API] Lỗi shutdown'); process.exitCode = 1;
-    try { await workerGrpc.close(); await hostAgentPrivate?.close(); await buildDispatcherLoop?.close(); await closeInfrastructure(); clearTimeout(deadline); } catch { /* deadline terminates stuck connections */ }
+    try { await workerGrpc.close(); await hostAgentPrivate?.close(); await buildDispatcherLoop?.close(); await checkerOrchestratorLoop?.close(); await closeInfrastructure(); clearTimeout(deadline); } catch { /* deadline terminates stuck connections */ }
   }
 }
 

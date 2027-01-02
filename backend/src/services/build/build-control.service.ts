@@ -629,7 +629,7 @@ export async function fetchBuildInput(raw: unknown, call: Parameters<typeof auth
       const artifact = artifactRows[0];
       if (!artifact || artifact.language !== parent.language) fail(status.FAILED_PRECONDITION, 'BUILD_ARTIFACT_SNAPSHOT_MISSING');
       if (artifact.platform !== profile.platform || artifact.abiProfile !== profile.abiProfile ||
-        (profile.artifactType === 'node_bundle' &&
+        ((profile.artifactType === 'node_bundle' || profile.artifactType === 'jvm_jar' || profile.language === 'go') &&
           (!/^sha256:[a-f0-9]{64}$/.test(artifact.toolchainDigest) || artifact.runtimeDigest !== artifact.toolchainDigest))) {
         fail(status.FAILED_PRECONDITION, 'BUILD_SNAPSHOT_INCONSISTENT');
       }

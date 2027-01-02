@@ -31,7 +31,11 @@ export type AcceptanceSettings = {
   cppImageDigest?: string;
   pythonImageDigest?: string;
   nodeImageDigest?: string;
+  javaImageDigest?: string;
+  goImageDigest?: string;
   nodeBuildsEnabled?: boolean;
+  javaBuildsEnabled?: boolean;
+  goBuildsEnabled?: boolean;
   buildMaxAttempts: number;
   targetPlatform?: 'linux/amd64' | 'linux/arm64';
 };
@@ -65,7 +69,11 @@ const defaultSettings = (
   cppImageDigest: env.EXECUTION_CPP_IMAGE_DIGEST,
   pythonImageDigest: env.EXECUTION_PYTHON_IMAGE_DIGEST,
   nodeImageDigest: env.EXECUTION_NODE_IMAGE_DIGEST,
+  javaImageDigest: env.EXECUTION_JAVA_IMAGE_DIGEST,
+  goImageDigest: env.EXECUTION_GO_IMAGE_DIGEST,
   nodeBuildsEnabled: env.EXECUTION_NODE_BUILDS_ENABLED,
+  javaBuildsEnabled: env.EXECUTION_JAVA_BUILDS_ENABLED,
+  goBuildsEnabled: env.EXECUTION_GO_BUILDS_ENABLED,
   buildMaxAttempts: env.EXECUTION_BUILD_MAX_ATTEMPTS,
   targetPlatform: env.EXECUTION_TARGET_PLATFORM,
 });
@@ -99,12 +107,16 @@ function validateInput(input: AcceptedExecutionInput) {
   if (input.type !== 'PLAYGROUND' && !input.problemId) throw new AppError(400, 'Thiếu problemId', 'INVALID_PROBLEM');
 }
 
-export function selectedImageDigest(input: Pick<AcceptedExecutionInput, 'language'>, settings: Pick<AcceptanceSettings, 'cppImageDigest' | 'pythonImageDigest' | 'nodeImageDigest' | 'nodeBuildsEnabled' | 'targetPlatform'>) {
+export function selectedImageDigest(input: Pick<AcceptedExecutionInput, 'language'>, settings: Pick<AcceptanceSettings, 'cppImageDigest' | 'pythonImageDigest' | 'nodeImageDigest' | 'javaImageDigest' | 'goImageDigest' | 'nodeBuildsEnabled' | 'javaBuildsEnabled' | 'goBuildsEnabled' | 'targetPlatform'>) {
   return selectNewBuildPlan(input.language, settings).toolchainDigest;
 }
 
-export function selectNewBuildPlan(language: string, settings: Pick<AcceptanceSettings, 'cppImageDigest' | 'pythonImageDigest' | 'nodeImageDigest' | 'nodeBuildsEnabled' | 'targetPlatform'>) {
-  const profile = findAdmissibleBuildProfile(language, settings.targetPlatform ?? 'linux/amd64', settings.nodeBuildsEnabled);
+export function selectNewBuildPlan(language: string, settings: Pick<AcceptanceSettings, 'cppImageDigest' | 'pythonImageDigest' | 'nodeImageDigest' | 'javaImageDigest' | 'goImageDigest' | 'nodeBuildsEnabled' | 'javaBuildsEnabled' | 'goBuildsEnabled' | 'targetPlatform'>) {
+  const profile = findAdmissibleBuildProfile(language, settings.targetPlatform ?? 'linux/amd64', {
+    nodeBuildsEnabled: settings.nodeBuildsEnabled,
+    javaBuildsEnabled: settings.javaBuildsEnabled,
+    goBuildsEnabled: settings.goBuildsEnabled,
+  });
   if (!profile) throw new AppError(400, 'Ngôn ngữ execution chưa được hỗ trợ', 'EXECUTION_LANGUAGE_UNSUPPORTED');
   const value = settings[profile.digestSetting];
   if (!value || !/^sha256:[a-f0-9]{64}$/.test(value)) {

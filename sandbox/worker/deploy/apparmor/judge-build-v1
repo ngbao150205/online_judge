@@ -44,6 +44,8 @@ profile judge-build-v1 flags=(attach_disconnected,mediate_deleted) {
   /usr/lib64/** ix,
   /usr/libexec/** ix,
   /lib/** ix,
+  /opt/java/openjdk/** ix,
+  /usr/local/go/** ix,
 
   # Chỉ cho ghi trong workspace của attempt, /tmp (đã gắn tmpfs noexec) và thiết bị stdio chuẩn.
   /workspace/ r,

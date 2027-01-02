@@ -71,7 +71,11 @@ const environmentSchema = z.object({
   EXECUTION_CPP_IMAGE_DIGEST: optionalText,
   EXECUTION_PYTHON_IMAGE_DIGEST: optionalText,
   EXECUTION_NODE_IMAGE_DIGEST: optionalText,
+  EXECUTION_JAVA_IMAGE_DIGEST: optionalText,
+  EXECUTION_GO_IMAGE_DIGEST: optionalText,
   EXECUTION_NODE_BUILDS_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  EXECUTION_JAVA_BUILDS_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  EXECUTION_GO_BUILDS_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
   EXECUTION_TARGET_PLATFORM: z.enum(['linux/amd64', 'linux/arm64']).default('linux/amd64'),
   SQS_QUEUE_URL: optionalUrl, RESULT_QUEUE_URL: optionalUrl,
   SQS_ENDPOINT_URL: optionalUrl,
@@ -82,6 +86,15 @@ const environmentSchema = z.object({
   BUILD_OUTBOX_LEASE_SECONDS: z.coerce.number().int().min(10).max(300).default(30),
   BUILD_OUTBOX_SEND_TIMEOUT_MS: z.coerce.number().int().min(1000).max(30000).default(10000),
   BUILD_OUTBOX_MAX_BACKOFF_SECONDS: z.coerce.number().int().min(5).max(300).default(60),
+  CHECKER_ORCHESTRATOR_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  CHECKER_OUTBOX_PUBLISHER_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  CHECKER_COMMAND_QUEUE_URL: optionalUrl,
+  CHECKER_SHARD_COUNT: z.coerce.number().int().min(1).max(64).default(4),
+  CHECKER_DISPATCH_TTL_SECONDS: z.coerce.number().int().min(10).max(600).default(60),
+  CHECKER_OUTBOX_BATCH_SIZE: z.coerce.number().int().min(1).max(50).default(10),
+  CHECKER_OUTBOX_LEASE_SECONDS: z.coerce.number().int().min(10).max(300).default(30),
+  CHECKER_OUTBOX_SEND_TIMEOUT_MS: z.coerce.number().int().min(1000).max(30000).default(10000),
+  CHECKER_OUTBOX_MAX_BACKOFF_SECONDS: z.coerce.number().int().min(5).max(300).default(60),
   AWS_REGION: z.string().min(1).default('ap-southeast-1'),
   AWS_ACCESS_KEY_ID: optionalText, AWS_SECRET_ACCESS_KEY: optionalText, AWS_SESSION_TOKEN: optionalText,
   ARTIFACT_STORAGE_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
@@ -166,7 +179,7 @@ export function readEnvironment(input: NodeJS.ProcessEnv = process.env) {
       throw new Error('Cấu hình môi trường không hợp lệ: HOST_AGENT_PERMIT_V2_ACTIVE_KEY_ID, HOST_AGENT_PERMIT_V2_MAX_TTL_SECONDS');
     }
   }
-  for (const key of ['EXECUTION_CPP_IMAGE_DIGEST', 'EXECUTION_PYTHON_IMAGE_DIGEST', 'EXECUTION_NODE_IMAGE_DIGEST'] as const) {
+  for (const key of ['EXECUTION_CPP_IMAGE_DIGEST', 'EXECUTION_PYTHON_IMAGE_DIGEST', 'EXECUTION_NODE_IMAGE_DIGEST', 'EXECUTION_JAVA_IMAGE_DIGEST', 'EXECUTION_GO_IMAGE_DIGEST'] as const) {
     const digest = parsed.data[key];
     if (digest !== undefined && !/^sha256:[a-f0-9]{64}$/.test(digest)) {
       throw new Error(`Cấu hình môi trường không hợp lệ: ${key}`);
@@ -174,6 +187,12 @@ export function readEnvironment(input: NodeJS.ProcessEnv = process.env) {
   }
   if (parsed.data.EXECUTION_NODE_BUILDS_ENABLED && !parsed.data.EXECUTION_NODE_IMAGE_DIGEST) {
     throw new Error('Cấu hình môi trường không hợp lệ: EXECUTION_NODE_IMAGE_DIGEST');
+  }
+  if (parsed.data.EXECUTION_JAVA_BUILDS_ENABLED && !parsed.data.EXECUTION_JAVA_IMAGE_DIGEST) {
+    throw new Error('Cấu hình môi trường không hợp lệ: EXECUTION_JAVA_IMAGE_DIGEST');
+  }
+  if (parsed.data.EXECUTION_GO_BUILDS_ENABLED && !parsed.data.EXECUTION_GO_IMAGE_DIGEST) {
+    throw new Error('Cấu hình môi trường không hợp lệ: EXECUTION_GO_IMAGE_DIGEST');
   }
   if (Boolean(parsed.data.ARTIFACT_STORAGE_ACCESS_KEY_ID) !== Boolean(parsed.data.ARTIFACT_STORAGE_SECRET_ACCESS_KEY)) {
     throw new Error('Cấu hình môi trường không hợp lệ: ARTIFACT_STORAGE_ACCESS_KEY_ID');
@@ -200,6 +219,23 @@ export function readEnvironment(input: NodeJS.ProcessEnv = process.env) {
       || (parsed.data.RESULT_QUEUE_URL && buildQueueUrl === normalizeQueueUrl(parsed.data.RESULT_QUEUE_URL))
     ) {
       throw new Error('Cấu hình môi trường không hợp lệ: BUILD_COMMAND_QUEUE_URL phải tách biệt khỏi SQS_QUEUE_URL và RESULT_QUEUE_URL');
+    }
+  }
+  if (parsed.data.CHECKER_OUTBOX_LEASE_SECONDS * 1000 <= parsed.data.CHECKER_OUTBOX_SEND_TIMEOUT_MS) {
+    throw new Error('Cấu hình môi trường không hợp lệ: CHECKER_OUTBOX_LEASE_SECONDS phải lớn hơn CHECKER_OUTBOX_SEND_TIMEOUT_MS');
+  }
+  if (parsed.data.CHECKER_OUTBOX_PUBLISHER_ENABLED) {
+    if (!parsed.data.CHECKER_COMMAND_QUEUE_URL) {
+      throw new Error('Cấu hình môi trường không hợp lệ: CHECKER_COMMAND_QUEUE_URL');
+    }
+    const normalizeQueueUrl = (value: string) => value.trim().replace(/\/+$/, '');
+    const checkerQueueUrl = normalizeQueueUrl(parsed.data.CHECKER_COMMAND_QUEUE_URL);
+    if (
+      (parsed.data.SQS_QUEUE_URL && checkerQueueUrl === normalizeQueueUrl(parsed.data.SQS_QUEUE_URL))
+      || (parsed.data.RESULT_QUEUE_URL && checkerQueueUrl === normalizeQueueUrl(parsed.data.RESULT_QUEUE_URL))
+      || (parsed.data.BUILD_COMMAND_QUEUE_URL && checkerQueueUrl === normalizeQueueUrl(parsed.data.BUILD_COMMAND_QUEUE_URL))
+    ) {
+      throw new Error('Cấu hình môi trường không hợp lệ: CHECKER_COMMAND_QUEUE_URL phải tách biệt khỏi SQS_QUEUE_URL, RESULT_QUEUE_URL và BUILD_COMMAND_QUEUE_URL');
     }
   }
   return parsed.data;

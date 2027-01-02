@@ -26,6 +26,10 @@ func TestSPV2TypedArtifactManifest(t *testing.T) {
 		{"python", "linux-amd64-python312", "linux/amd64", "python-3.12-linux-amd64", "python_bundle", "main.py"},
 		{"javascript", "linux-amd64-node24-js", "linux/amd64", "node-24-linux-amd64", "node_bundle", "main.js"},
 		{"typescript", "linux-amd64-node24-ts59", "linux/amd64", "node-24-linux-amd64", "node_bundle", "out/main.js"},
+		{"java", "linux-amd64-java-openjdk21", "linux/amd64", "openjdk-21-linux-amd64", "jvm_jar", "solution.jar"},
+		{"java", "linux-arm64-java-openjdk21", "linux/arm64", "openjdk-21-linux-arm64", "jvm_jar", "solution.jar"},
+		{"go", "linux-amd64-go", "linux/amd64", "go-linux-amd64", "elf_binary", "solution"},
+		{"go", "linux-arm64-go", "linux/arm64", "go-linux-arm64", "elf_binary", "solution"},
 	} {
 		t.Run(tc.language+"/"+tc.platform, func(t *testing.T) {
 			ws := t.TempDir()

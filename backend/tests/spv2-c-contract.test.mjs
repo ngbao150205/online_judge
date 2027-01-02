@@ -14,14 +14,14 @@ sqsClient.destroy();
 
 test('SPV2 schemas accept exact language identifiers and fail closed on legacy paths', async () => {
   const body = { sourceCode: 'fixture', problemId: '11111111-1111-4111-8111-111111111111' };
-  for (const language of ['c', 'cpp', 'python', 'javascript', 'typescript']) {
+  for (const language of ['c', 'cpp', 'python', 'javascript', 'typescript', 'java', 'go']) {
     assert.equal(runBody.safeParse({ ...body, language }).success, true);
     assert.equal(problemExecutionBody.safeParse({ ...body, language }).success, true);
   }
-  for (const language of ['C', 'c17', 'js', 'ts', 'java']) {
+  for (const language of ['C', 'c17', 'js', 'ts', 'Java', 'golang', 'rust']) {
     assert.equal(runBody.safeParse({ ...body, language }).success, false);
   }
-  for (const language of ['c', 'javascript', 'typescript']) {
+  for (const language of ['c', 'javascript', 'typescript', 'java', 'go']) {
     const request = { ...body, language };
     assert.equal(explainBody.safeParse(request).success, false);
     for (const fn of [runCustomInputService, runProblemService, submitCodeService]) {
